@@ -16,7 +16,14 @@ from catalyst_sdwan_lab.ssh_client import fix_sdrouting_default_route
 
 from .delete import run as _delete_lab
 from .utils import (
+    CONTROLLER_PAT_OFFSET,
+    JUMP_SSH_OFFSET,
+    JUMP_SSH_PORT,
+    JUMP_VNC_OFFSET,
+    JUMP_VNC_PORT,
+    PAT_HTTPS_PORT,
     SDWAN_CTRL_NODE_DEFS,
+    VALIDATOR_PAT_OFFSET,
     Certs,
     check_serial_file_match,
     collect_control_components,
@@ -388,29 +395,124 @@ def _patch_topology(
             if disk_driver == "virtio":
                 cfg = cfg.replace('"/dev/sdb"', '"/dev/vdb"').replace("[ sdb,", "[ vdb,")
             node["configuration"] = cfg
-            if is_primary and patty:
-                node.setdefault("tags", [])
-                pat_tag = f"pat:{manager_port}:443"
-                if pat_tag not in node["tags"]:
-                    node["tags"].append(pat_tag)
         if control_version and node_def in SDWAN_CTRL_NODE_DEFS:
             node["image_definition"] = f"{node_def}-{control_version}"
         if edge_version and node_def == "cat-sdwan-edge":
             node["image_definition"] = f"{node_def}-{edge_version}"
 
+    if patty:
+        _apply_control_plane_pat(topology, manager_port, primary_manager_id)
 
-def _find_primary_manager_id(topology: Any) -> str | None:
+
+def _set_pat_tag(node: dict[str, Any], external_port: int, internal_port: int) -> None:
+    pattern = re.compile(rf"^pat:\d+:{internal_port}$")
+    tags = [
+        tag
+        for tag in (node.get("tags") or [])
+        if not (isinstance(tag, str) and pattern.match(tag))
+    ]
+    tag = f"pat:{external_port}:{internal_port}"
+    if tag not in tags:
+        tags.append(tag)
+    node["tags"] = tags
+
+
+def _set_https_pat_tag(node: dict[str, Any], external_port: int) -> None:
+    _set_pat_tag(node, external_port, PAT_HTTPS_PORT)
+
+
+def _external_switch_ids(topology: Any) -> set[str]:
     nodes = topology_nodes(topology)
     ext_ids = {n["id"] for n in nodes if n.get("node_definition") == "external_connector"}
-    manager_ids = {n["id"] for n in nodes if n.get("node_definition") == "cat-sdwan-manager"}
+    switch_ids = {n["id"] for n in nodes if n.get("node_definition") == "unmanaged_switch"}
+    found: set[str] = set()
+    for link in topology.get("links", []):
+        n1, n2 = link.get("n1"), link.get("n2")
+        if n1 in ext_ids and n2 in switch_ids:
+            found.add(n2)
+        elif n2 in ext_ids and n1 in switch_ids:
+            found.add(n1)
+    return found
+
+
+def _nodes_on_switches(topology: Any, switch_ids: set[str], node_definition: str) -> list[dict[str, Any]]:
+    nodes = {n["id"]: n for n in topology_nodes(topology)}
+    wanted = {n["id"] for n in nodes.values() if n.get("node_definition") == node_definition}
+    found: list[dict[str, Any]] = []
+    seen: set[str] = set()
     for link in topology.get("links", []):
         n1, n2 = link.get("n1"), link.get("n2")
         i1, i2 = link.get("i1"), link.get("i2")
-        if n1 in ext_ids and n2 in manager_ids and i2 == "i0":
-            return n2
-        if n2 in ext_ids and n1 in manager_ids and i1 == "i0":
-            return n1
-    return None
+        node_id = None
+        if n1 in wanted and i1 == "i0" and n2 in switch_ids:
+            node_id = n1
+        elif n2 in wanted and i2 == "i0" and n1 in switch_ids:
+            node_id = n2
+        if node_id and node_id not in seen:
+            seen.add(node_id)
+            found.append(nodes[node_id])
+    return found
+
+
+def _apply_control_plane_pat(topology: Any, start: int, primary_manager_id: str | None) -> None:
+    nodes = {n["id"]: n for n in topology_nodes(topology)}
+    if primary_manager_id and primary_manager_id in nodes:
+        _set_https_pat_tag(nodes[primary_manager_id], start)
+    switches = _external_switch_ids(topology)
+    validator = _first_by_label(_nodes_on_switches(topology, switches, "cat-sdwan-validator"))
+    controller = _first_by_label(_nodes_on_switches(topology, switches, "cat-sdwan-controller"))
+    if validator is not None:
+        _set_https_pat_tag(validator, start + VALIDATOR_PAT_OFFSET)
+    if controller is not None:
+        _set_https_pat_tag(controller, start + CONTROLLER_PAT_OFFSET)
+    jump = _first_by_label(_nodes_on_switches(topology, switches, "desktop"))
+    if jump is not None:
+        _set_pat_tag(jump, start + JUMP_SSH_OFFSET, JUMP_SSH_PORT)
+        _set_pat_tag(jump, start + JUMP_VNC_OFFSET, JUMP_VNC_PORT)
+
+
+def _first_by_label(nodes: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if not nodes:
+        return None
+    return sorted(nodes, key=lambda n: str(n.get("label") or n.get("id")))[0]
+
+
+def _find_primary_manager_id(topology: Any) -> str | None:
+    nodes = topology_nodes(topology)
+    by_id = {n["id"]: n for n in nodes}
+    ext_ids = {n["id"] for n in nodes if n.get("node_definition") == "external_connector"}
+    manager_ids = {n["id"] for n in nodes if n.get("node_definition") == "cat-sdwan-manager"}
+    switches = _external_switch_ids(topology)
+    direct: list[str] = []
+    via_switch: list[str] = []
+    for link in topology.get("links", []):
+        n1, n2 = link.get("n1"), link.get("n2")
+        i1, i2 = link.get("i1"), link.get("i2")
+        manager_id = None
+        other = None
+        if n1 in manager_ids and i1 == "i0":
+            manager_id, other = n1, n2
+        elif n2 in manager_ids and i2 == "i0":
+            manager_id, other = n2, n1
+        if manager_id is None:
+            continue
+        if other in ext_ids:
+            direct.append(manager_id)
+        elif other in switches:
+            via_switch.append(manager_id)
+    chosen = direct or via_switch
+    if not chosen:
+        return None
+    if len(chosen) == 1:
+        return chosen[0]
+
+    def rank(node_id: str) -> tuple[int, str]:
+        node = by_id[node_id]
+        tags = node.get("tags") or []
+        has_pat = any(isinstance(tag, str) and tag.startswith("pat:") for tag in tags)
+        return (0 if has_pat else 1, str(node.get("label") or node_id))
+
+    return sorted(set(chosen), key=rank)[0]
 
 
 def _restore_cluster(
@@ -474,16 +576,35 @@ def _restore_cluster(
     return client
 
 
+def _interface_peer(interface: Any, node: Any) -> Any | None:
+    if not interface.connected or interface.link is None:
+        return None
+    link = interface.link
+    return link.interface_b if link.interface_a.node == node else link.interface_a
+
+
 def _manager_connected_to_external(node: Any) -> bool:
     try:
         eth0 = node.get_interface_by_label("eth0")
     except Exception:
         return False
-    if not eth0.connected or eth0.link is None:
+    peer = _interface_peer(eth0, node)
+    if peer is None:
         return False
-    link = eth0.link
-    other = link.interface_b if link.interface_a.node == node else link.interface_a
-    return other.node.node_definition == "external_connector"
+    other = peer.node
+    if other.node_definition == "external_connector":
+        return True
+    if other.node_definition != "unmanaged_switch":
+        return False
+    try:
+        interfaces = other.interfaces()
+    except Exception:
+        return False
+    for iface in interfaces:
+        far = _interface_peer(iface, other)
+        if far is not None and far.node.node_definition == "external_connector":
+            return True
+    return False
 
 
 def _start_control_plane(lab: Any) -> None:

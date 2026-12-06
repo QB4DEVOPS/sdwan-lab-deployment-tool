@@ -1,6 +1,11 @@
 import pytest
 
-from catalyst_sdwan_lab.tasks.utils import _normalize_version, node_config_text
+from catalyst_sdwan_lab.tasks.utils import (
+    PatPortError,
+    _normalize_version,
+    node_config_text,
+    resolve_pat_port,
+)
 
 
 @pytest.mark.parametrize(
@@ -33,3 +38,26 @@ def test_node_config_text_empty_list() -> None:
 
 def test_node_config_text_missing() -> None:
     assert node_config_text({}) == ""
+
+
+class TestResolvePatPort:
+    def test_pat_port_is_the_start(self) -> None:
+        assert resolve_pat_port(2930, None) == 2930
+
+    def test_manager_port_still_sets_the_start(self) -> None:
+        assert resolve_pat_port(None, 2000) == 2000
+
+    def test_matching_values_are_accepted(self) -> None:
+        assert resolve_pat_port(2930, 2930) == 2930
+
+    def test_neither_value_leaves_direct_mode(self) -> None:
+        assert resolve_pat_port(None, None) is None
+
+    def test_conflicting_ports_are_rejected(self) -> None:
+        with pytest.raises(PatPortError):
+            resolve_pat_port(2930, 2000)
+
+    def test_start_must_leave_room_for_every_published_port(self) -> None:
+        with pytest.raises(PatPortError):
+            resolve_pat_port(65533, None)
+        assert resolve_pat_port(65531, None) == 65531

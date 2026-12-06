@@ -23,7 +23,7 @@ from catalyst_sdwan_lab.tasks import images as _images
 from catalyst_sdwan_lab.tasks import restore as _restore
 from catalyst_sdwan_lab.tasks import setup as _setup
 from catalyst_sdwan_lab.tasks import sign as _sign
-from catalyst_sdwan_lab.tasks.utils import DEFAULT_SERIAL_FILE
+from catalyst_sdwan_lab.tasks.utils import DEFAULT_SERIAL_FILE, PatPortError, resolve_pat_port
 
 from ._mcp_adapter import capture_task_async, poll_job, start_job
 
@@ -125,6 +125,7 @@ async def deploy(
     manager_password: str,
     lab_name: str,
     manager_port: int | None = None,
+    pat_port: int | None = None,
     manager_ip: str | None = None,
     manager_mask: str | None = None,
     manager_gateway: str | None = None,
@@ -158,14 +159,16 @@ async def deploy(
     This is a long-running operation (5-15 minutes typically).
 
     Connectivity modes:
-    - PATty mode: provide manager_port (Manager accessed via CML port mapping)
+    - PATty mode: provide pat_port (or manager_port). Manager uses that port,
+      Validator +1, Controller +2, Jump SSH +3, and Jump VNC +4.
     - Direct mode: provide manager_ip, manager_mask, and manager_gateway
 
     Args:
         version: SD-WAN software version (e.g. "20.15.1")
         manager_password: SD-WAN Manager password (must not be "admin")
         lab_name: Name for the CML lab
-        manager_port: PATty external port (enables PATty mode)
+        manager_port: Starting PATty port (same as pat_port)
+        pat_port: Starting PATty port. Manager, Validator +1, Controller +2, Jump SSH +3, Jump VNC +4
         manager_ip: Manager IP address (direct mode)
         manager_mask: Subnet mask e.g. "/24" (direct mode)
         manager_gateway: Default gateway (direct mode)
@@ -191,15 +194,20 @@ async def deploy(
     """
     host, user, password = _cml_creds(cml_host, cml_user, cml_password)
 
+    try:
+        manager_port = resolve_pat_port(pat_port, manager_port)
+    except PatPortError as exc:
+        return f"Error: {exc}"
+
     patty = manager_port is not None
     if patty and any([manager_ip, manager_mask, manager_gateway, bridge]):
         return (
-            "Error: manager_port (PATty mode) cannot be combined with "
+            "Error: pat_port (PATty mode) cannot be combined with "
             "manager_ip/mask/gateway/bridge."
         )
     if not patty and not all([manager_ip, manager_mask, manager_gateway]):
         return (
-            "Error: Provide manager_port for PATty mode, or all of "
+            "Error: Provide pat_port for PATty mode, or all of "
             "manager_ip + manager_mask + manager_gateway for direct mode."
         )
 
@@ -416,6 +424,7 @@ async def restore_lab(
     lab_name: str,
     manager_password: str,
     manager_port: int | None = None,
+    pat_port: int | None = None,
     manager_ip: str | None = None,
     manager_mask: str | None = None,
     manager_gateway: str | None = None,
@@ -440,7 +449,8 @@ async def restore_lab(
         backup_path: Path to backup zip file or directory
         lab_name: Name for the restored lab
         manager_password: SD-WAN Manager password
-        manager_port: PATty external port (enables PATty mode)
+        manager_port: Starting PATty port (same as pat_port)
+        pat_port: Starting PATty port. Manager, Validator +1, Controller +2, Jump SSH +3, Jump VNC +4
         manager_ip: Manager IP address (direct mode)
         manager_mask: Subnet mask (direct mode)
         manager_gateway: Default gateway (direct mode)
@@ -460,10 +470,15 @@ async def restore_lab(
     """
     host, user, password = _cml_creds(cml_host, cml_user, cml_password)
 
+    try:
+        manager_port = resolve_pat_port(pat_port, manager_port)
+    except PatPortError as exc:
+        return f"Error: {exc}"
+
     patty = manager_port is not None
     if not patty and not all([manager_ip, manager_mask, manager_gateway]):
         return (
-            "Error: Provide manager_port for PATty mode, or all of "
+            "Error: Provide pat_port for PATty mode, or all of "
             "manager_ip + manager_mask + manager_gateway for direct mode."
         )
 

@@ -17,9 +17,13 @@ from catalyst_sdwan_lab.manager_client import ManagerAPIError, ManagerClient
 
 from .utils import (
     CML_DEPLOY_TEMPLATES_DIR,
+    CONTROLLER_PAT_OFFSET,
     CONTROLLER_TEMPLATES_DIR,
+    JUMP_SSH_OFFSET,
+    JUMP_VNC_OFFSET,
     SDWAN_CTRL_NODE_DEFS,
     VALIDATOR_FQDN,
+    VALIDATOR_PAT_OFFSET,
     Certs,
     basic_configuration_path,
     configure_controller_network_settings,
@@ -202,7 +206,27 @@ def run(
         "Deploy complete. Manager: https://%s:%s  org: %s  version: %s",
         manager_ip, manager_port, org_name, version,
     )
-    console.print(f"[green]Deploy complete.[/green] Manager: https://{escape(manager_ip)}:{manager_port}")
+    if patty:
+        validator_port = manager_port + VALIDATOR_PAT_OFFSET
+        controller_port = manager_port + CONTROLLER_PAT_OFFSET
+        jump_ssh_port = manager_port + JUMP_SSH_OFFSET
+        jump_vnc_port = manager_port + JUMP_VNC_OFFSET
+        log.info(
+            "PAT HTTPS Manager %s, Validator %s, Controller %s, Jump SSH %s, Jump VNC %s",
+            manager_port, validator_port, controller_port, jump_ssh_port, jump_vnc_port,
+        )
+        console.print(
+            "[green]Deploy complete.[/green]\n"
+            f"  Manager:    https://{escape(manager_ip)}:{manager_port}\n"
+            f"  Validator:  https://{escape(manager_ip)}:{validator_port}\n"
+            f"  Controller: https://{escape(manager_ip)}:{controller_port}\n"
+            f"  Jump SSH:   ssh cisco@{escape(manager_ip)} -p {jump_ssh_port}\n"
+            f"  Jump VNC:   {escape(manager_ip)}:{jump_vnc_port}"
+        )
+    else:
+        console.print(
+            f"[green]Deploy complete.[/green] Manager: https://{escape(manager_ip)}:{manager_port}"
+        )
 
 
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -377,6 +401,11 @@ def _create_lab(
         dns_server=dns_server,
         ip_type=ip_type,
         manager_port=manager_port,
+        validator_pat_port=manager_port + VALIDATOR_PAT_OFFSET,
+        controller_pat_port=manager_port + CONTROLLER_PAT_OFFSET,
+        jump_ssh_port=manager_port + JUMP_SSH_OFFSET,
+        jump_vnc_port=manager_port + JUMP_VNC_OFFSET,
+        alpine_image=_desktop_image_id(cml) if patty else "",
         patty_used=patty,
         password_change_time=now,
         persona="COMPUTE_AND_DATA",
@@ -393,6 +422,14 @@ def _create_lab(
     log.info("Starting lab nodes...")
     lab.start()
     return lab
+
+
+def _desktop_image_id(cml: ClientLibrary) -> str:
+    images = cml.definitions.image_definitions_for_node_definition("desktop")
+    if not images:
+        log.warning("No Alpine desktop image in CML. Jump host will not be added.")
+        return ""
+    return images[0]["id"]
 
 
 def _check_ip_free(ip: str) -> None:

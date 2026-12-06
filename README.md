@@ -191,7 +191,8 @@ csdwan deploy [OPTIONS] <version>
 | `--manager-ip` | `MANAGER_IP` | Manager IP address (direct mode) |
 | `--manager-mask` | `MANAGER_MASK` | Subnet mask, e.g. `/24` (direct mode) |
 | `--manager-gateway` | `MANAGER_GATEWAY` | Default gateway (direct mode) |
-| `--manager-port` | `MANAGER_PORT` | PATty external port; enables PATty mode |
+| `--pat-port` | `PAT_PORT` | Starting PATty port. Manager, Validator +1, Controller +2, Jump SSH +3, Jump VNC +4 |
+| `--manager-port` | `MANAGER_PORT` | Same starting port as `--pat-port` |
 | `--manager-user` | `MANAGER_USER` | Manager username (default: `admin`) |
 | `--manager-pass` | `MANAGER_PASSWORD` | Manager password |
 | `--lab` | `LAB_NAME` | CML lab name |
@@ -221,11 +222,13 @@ csdwan deploy 20.15.1 \
   --lab my-lab
 ```
 
-*PATty mode* — Manager is accessed via CML's PATty port mapping (requires `--manager-port`):
+*PATty mode* — the control plane is reached through CML port mapping (requires `--pat-port`). The Manager uses that port, the Validator the next port, the Controller the one after that, then Jump SSH and Jump VNC:
 
 ```sh
-csdwan deploy 20.15.1 --manager-port 2000 --lab my-lab
+csdwan deploy 20.15.1 --pat-port 2930 --lab my-lab
 ```
+
+That publishes Manager HTTPS on 2930, Validator HTTPS on 2931, Controller HTTPS on 2932, Jump SSH on 2933, and Jump VNC on 2934. `--manager-port` still sets the same starting port.
 
 **Resource overrides:**
 
@@ -338,7 +341,8 @@ csdwan restore [OPTIONS] <backup>
 |---|---|---|
 | `--lab` | `LAB_NAME` | CML lab name |
 | `--manager-ip` | `MANAGER_IP` | Manager IP address (direct mode) |
-| `--manager-port` | `MANAGER_PORT` | PATty external port; enables PATty mode |
+| `--pat-port` | `PAT_PORT` | Starting PATty port. Manager, Validator +1, Controller +2, Jump SSH +3, Jump VNC +4 |
+| `--manager-port` | `MANAGER_PORT` | Same starting port as `--pat-port` |
 | `--manager-mask` | `MANAGER_MASK` | Manager subnet mask (direct mode) |
 | `--manager-gateway` | `MANAGER_GATEWAY` | Manager default gateway (direct mode) |
 | `--manager-user` | `MANAGER_USER` | Manager username (default: `admin`) |
@@ -563,7 +567,7 @@ A: Always include `platform console serial` in a CLI add-on feature parcel. A WA
 
 **Q: Can I SSH directly to the Manager?**
 
-A: Yes in direct IP mode. In PATty mode, only the HTTPS port is mapped.
+A: Yes in direct IP mode. In PATty mode, HTTPS for the Manager, Validator, and Controller is published on consecutive ports starting at `--pat-port`, followed by Jump SSH and Jump VNC.
 
 ## Authors
 

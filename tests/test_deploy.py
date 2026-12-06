@@ -580,3 +580,52 @@ class TestBaseTopologyResources:
             node = self._node(topology, label)
             assert node["cpus"] is None
             assert node["ram"] is None
+
+    def test_direct_mode_connects_only_the_manager_to_external(self) -> None:
+        topology = self._render()
+        assert "Mgmt" not in {n["label"] for n in topology["nodes"]}
+        link = next(item for item in topology["links"] if item["id"] == "l2")
+        assert {link["n1"], link["n2"]} == {"n5", "n0"}
+
+    def test_patty_connects_control_plane_to_nat_switch(self) -> None:
+        topology = self._render(
+            patty_used=True,
+            manager_port=2930,
+            validator_pat_port=2931,
+            controller_pat_port=2932,
+            jump_ssh_port=2933,
+            jump_vnc_port=2934,
+            alpine_image="alpine-desktop-test",
+            bridge="NAT",
+        )
+        mgmt = self._node(topology, "Mgmt")
+        assert mgmt["node_definition"] == "unmanaged_switch"
+        links = {
+            (link["n1"], link["i1"], link["n2"], link["i2"])
+            for link in topology["links"]
+        }
+        assert ("n5", "i0", "n9", "i0") in links
+        assert ("n0", "i0", "n9", "i1") in links
+        assert ("n2", "i0", "n9", "i2") in links
+        assert ("n1", "i0", "n9", "i3") in links
+        assert ("n5", "i0", "n0", "i0") not in links
+        assert self._node(topology, "Manager01")["tags"] == ["pat:2930:443"]
+        assert self._node(topology, "Validator01")["tags"] == ["pat:2931:443"]
+        assert self._node(topology, "Controller01")["tags"] == ["pat:2932:443"]
+        jump = self._node(topology, "Jump")
+        assert jump["node_definition"] == "desktop"
+        assert jump["tags"] == ["pat:2933:22", "pat:2934:5900"]
+        assert ("n10", "i0", "n9", "i4") in links
+        assert ("n10", "i1", "n3", "i4") in links
+        assert "172.16.0.10" in jump["configuration"]
+        assert "startxfce4" in jump["configuration"]
+        assert "sshd" in jump["configuration"]
+        assert "x11vnc" in jump["configuration"]
+        assert "<dhcp-client>true</dhcp-client>" in self._node(topology, "Validator01")["configuration"]
+        assert "<dhcp-client>true</dhcp-client>" in self._node(topology, "Controller01")["configuration"]
+        notes = topology["lab"]["notes"]
+        assert "manager_external_ip = :2930" in notes or "2930" in notes
+        assert "validator_pat" in notes
+        assert "controller_pat" in notes
+        assert "jump_ssh" in notes
+        assert "jump_vnc" in notes
