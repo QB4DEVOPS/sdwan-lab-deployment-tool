@@ -59,5 +59,5 @@ class TestResolvePatPort:
 
     def test_start_must_leave_room_for_every_published_port(self) -> None:
         with pytest.raises(PatPortError):
-            resolve_pat_port(65533, None)
-        assert resolve_pat_port(65531, None) == 65531
+            resolve_pat_port(65531, None)
+        assert resolve_pat_port(65530, None) == 65530

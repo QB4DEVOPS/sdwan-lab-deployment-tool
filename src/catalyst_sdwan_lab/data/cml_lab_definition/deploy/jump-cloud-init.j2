@@ -1,4 +1,11 @@
 hostname jump
+# The desktop image creates this account when these variables are set.
+USERNAME=cisco
+PASSWORD=cisco
+if ! id "$USERNAME" >/dev/null 2>&1; then
+  adduser -D -s /bin/ash "$USERNAME"
+fi
+echo "$USERNAME:$PASSWORD" | chpasswd
 ifconfig eth0 up
 udhcpc -i eth0 -n -q -t 10 || true
 ifconfig eth1 172.16.0.10 netmask 255.255.255.0 up

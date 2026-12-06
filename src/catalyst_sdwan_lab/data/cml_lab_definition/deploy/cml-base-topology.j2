@@ -47,6 +47,9 @@ nodes:
 {% if patty_used %}
     tags:
       - pat:{{ manager_port }}:443
+{% if share_nat %}
+      - pat:{{ manager_ssh_port }}:22
+{% endif %}
 {% else %}
     tags: []
 {% endif %}
@@ -84,9 +87,9 @@ nodes:
     label: Controller{{ controller_num }}
     node_definition: cat-sdwan-controller
     ram: {{ controller_ram or 'null' }}
-{% if patty_used %}
+{% if share_nat %}
     tags:
-      - pat:{{ controller_pat_port }}:443
+      - pat:{{ controller_pat_port }}:22
 {% else %}
     tags: []
 {% endif %}
@@ -124,9 +127,9 @@ nodes:
     label: Validator{{ validator_num }}
     node_definition: cat-sdwan-validator
     ram: {{ validator_ram or 'null' }}
-{% if patty_used %}
+{% if share_nat %}
     tags:
-      - pat:{{ validator_pat_port }}:443
+      - pat:{{ validator_pat_port }}:22
 {% else %}
     tags: []
 {% endif %}
@@ -945,7 +948,7 @@ nodes:
         label: port
         slot: 0
         type: physical
-{% if patty_used %}
+{% if share_nat %}
   - boot_disk_size: null
     configuration: ums-pat-mgmt
     cpu_limit: null
@@ -1014,7 +1017,7 @@ links:
     i2: i2
     conditioning: {}
     label: Validator{{ validator_num }}-ge0/0<->VPN0-port2
-{% if patty_used %}
+{% if share_nat %}
   - id: l2
     n1: n5
     n2: n9
@@ -1108,9 +1111,10 @@ lab:
   notes: |-
     -- Do not delete this text --
     manager_external_ip = {{ manager_external_ip }}:{{ manager_port }}
-{% if patty_used %}
-    validator_pat = {{ manager_external_ip }}:{{ validator_pat_port }}
-    controller_pat = {{ manager_external_ip }}:{{ controller_pat_port }}
+{% if share_nat %}
+    manager_ssh = {{ manager_external_ip }}:{{ manager_ssh_port }}
+    validator_ssh = {{ manager_external_ip }}:{{ validator_pat_port }}
+    controller_ssh = {{ manager_external_ip }}:{{ controller_pat_port }}
 {% if alpine_image %}
     jump_ssh = {{ manager_external_ip }}:{{ jump_ssh_port }}
     jump_vnc = {{ manager_external_ip }}:{{ jump_vnc_port }}

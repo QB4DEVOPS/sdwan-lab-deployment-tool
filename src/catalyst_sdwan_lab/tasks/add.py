@@ -10,7 +10,7 @@ import typer
 from jinja2 import Environment, FileSystemLoader
 from rich.markup import escape
 from virl2_client import ClientLibrary
-from virl2_client.exceptions import InterfaceNotFound
+from virl2_client.exceptions import APIError, InterfaceNotFound
 from virl2_client.models.interface import Interface
 from virl2_client.models.lab import Lab
 from virl2_client.models.node import Node
@@ -29,6 +29,8 @@ from .deploy import (
 )
 from .utils import (
     CML_DEPLOY_TEMPLATES_DIR,
+    PAT_HTTPS_PORT,
+    PAT_SSH_PORT,
     SDWAN_CTRL_NODE_DEFS,
     VALIDATOR_FQDN,
     configure_controller_network_settings,
@@ -61,6 +63,7 @@ _VLDTR_NUM_RE = re.compile(r"^Validator(\d+)$")
 _EDGE_NUM_RE = re.compile(r"^Edge(\d+)$")
 _SDROUTING_NUM_RE = re.compile(r"^SD-Edge(\d+)$")
 _IP_HOST_RE = re.compile(r"^ip host vrf (\S+) validator\.sdwan\.local (.+)$")
+_PAT_EXT_RE = re.compile(r"^pat:(\d+):\d+$")
 
 _CSR_POLL_INTERVAL = 15
 _CSR_POLL_TIMEOUT = 600
@@ -114,6 +117,8 @@ def run_control_component(
 
             nodes: list[Node] = []
             device_ips: list[str] = []
+            ssh_ports: list[tuple[str, int]] = []
+            patty = _mgmt_switch(lab) is not None
             for i in range(count):
                 num = _next_device_num(lab, num_re)
                 update(f"Adding {label_prefix}{num} to CML ({i + 1}/{count})...")
@@ -127,11 +132,16 @@ def run_control_component(
                     org_name=org_name,
                     root_ca=certs.chain,
                     ip_type=ip_type,
+                    patty_used=patty,
+                    share_nat=patty,
                     **extra,
                 )
                 node = _add_sdwan_node(
                     lab, f"{label_prefix}{num}", node_def, image_id, cloud_init, iface, cpus, ram,
                 )
+                ssh_port = _assign_server_ssh_pat(lab, node)
+                if ssh_port is not None:
+                    ssh_ports.append((node.label, ssh_port))
                 node.start()
                 nodes.append(node)
                 device_ips.append(
@@ -190,7 +200,12 @@ def run_control_component(
         if count == 1
         else f"{count} {device_type}s"
     )
-    console.print(f"[green]Added.[/green] {label} added to lab '{escape(lab_name)}'.")
+    pat_note = ""
+    if ssh_ports:
+        pat_note = " SSH " + ", ".join(f"{name} port {port}" for name, port in ssh_ports)
+    console.print(
+        f"[green]Added.[/green] {label} added to lab '{escape(lab_name)}'.{pat_note}"
+    )
 
 
 def run_edge(
@@ -466,7 +481,7 @@ def _next_system_ip_num(lab: Lab, vedges: list[dict[str, Any]]) -> int:
 
 
 def _render_device_cloud_init(
-    template_name: str, *, org_name: str, root_ca: str, ip_type: str, **kwargs: str
+    template_name: str, *, org_name: str, root_ca: str, ip_type: str, **kwargs: Any
 ) -> str:
     return _CLOUD_INIT_ENV.get_template(template_name).render(
         root_ca=root_ca, org_name=org_name, ip_type=ip_type, **kwargs,
@@ -733,7 +748,7 @@ def run_managers(
             client.logout()
 
         update(f"Adding {count} manager node(s) to CML...")
-        new_nodes = _create_manager_nodes(
+        new_nodes, ssh_ports, https_ports = _create_manager_nodes(
             lab, cluster, cml, count, version,
             manager_user, manager_password, org_name, ip_type, persona, cpus, ram,
         )
@@ -763,7 +778,78 @@ def run_managers(
             client.logout()
 
     label = new_nodes[0][0].label if count == 1 else f"{count} managers"
-    console.print(f"[green]Added.[/green] {label} added to lab '{escape(lab_name)}'.")
+    pat_notes: list[str] = []
+    if https_ports:
+        pat_notes.append(
+            "HTTPS " + ", ".join(f"{name} port {port}" for name, port in https_ports)
+        )
+    if ssh_ports:
+        pat_notes.append(
+            "SSH " + ", ".join(f"{name} port {port}" for name, port in ssh_ports)
+        )
+    pat_note = f" {' '.join(pat_notes)}" if pat_notes else ""
+    console.print(
+        f"[green]Added.[/green] {label} added to lab '{escape(lab_name)}'.{pat_note}"
+    )
+
+def _mgmt_switch(lab: Lab) -> Node | None:
+    return next(
+        (
+            n
+            for n in lab.nodes()
+            if n.label == "Mgmt" and n.node_definition == "unmanaged_switch"
+        ),
+        None,
+    )
+
+
+def _used_pat_ports(lab: Lab) -> set[int]:
+    ports: set[int] = set()
+    for node in lab.nodes():
+        for tag in node.tags():
+            match = _PAT_EXT_RE.match(tag)
+            if match:
+                ports.add(int(match.group(1)))
+    return ports
+
+
+def _assign_pat(lab: Lab, node: Node, internal_port: int) -> int | None:
+    """Cable eth0 to the Mgmt switch and publish one PAT.
+
+    Labs deployed without PATty have no Mgmt switch and no pat tags, so this
+    leaves them unchanged. The first six ports belong to the original servers.
+    """
+    if _mgmt_switch(lab) is None:
+        return None
+    used = _used_pat_ports(lab)
+    if not used:
+        return None
+    port = max(used) + 1
+    if port > 65535:
+        log.error("No PAT port left for %s.", node.label)
+        raise typer.Exit(1)
+    mgmt = _mgmt_switch(lab)
+    assert mgmt is not None
+    eth0 = _sync_until_interface(lab, node, "eth0")
+    try:
+        if not eth0.connected:
+            free = mgmt.next_available_interface()
+            if free is None:
+                log.error("Mgmt switch has no free ports.")
+                raise typer.Exit(1)
+            lab.create_link(eth0, free, wait=False)
+        node.add_tag(f"pat:{port}:{internal_port}")
+    except APIError as e:
+        log.error("Could not assign PAT for %s: %s", node.label, e)
+        raise typer.Exit(1) from None
+    log.info("PAT %s for %s on external port %s.", internal_port, node.label, port)
+    return port
+
+
+def _assign_server_ssh_pat(lab: Lab, node: Node) -> int | None:
+    """Give an added server the next SSH PAT and cable eth0 to the Mgmt switch."""
+    return _assign_pat(lab, node, PAT_SSH_PORT)
+
 
 def _create_manager_nodes(
     lab: Lab,
@@ -778,7 +864,7 @@ def _create_manager_nodes(
     persona: str,
     cpus: int | None,
     ram: int | None,
-) -> list[tuple[Node, str]]:
+) -> tuple[list[tuple[Node, str]], list[tuple[str, int]], list[tuple[str, int]]]:
     image_id = resolve_image(cml, "cat-sdwan-manager", version)
     certs = load_certs()
     encrypted_password = sha512_crypt(manager_password)
@@ -846,11 +932,19 @@ def _create_manager_nodes(
         lab.create_link(eth2, free_cluster)
         nodes.append((node, f"172.16.254.{manager_num}"))
 
+    ssh_ports: list[tuple[str, int]] = []
+    https_ports: list[tuple[str, int]] = []
     for node, _ in nodes:
+        https_port = _assign_pat(lab, node, PAT_HTTPS_PORT)
+        if https_port is not None:
+            https_ports.append((node.label, https_port))
+        ssh_port = _assign_server_ssh_pat(lab, node)
+        if ssh_port is not None:
+            ssh_ports.append((node.label, ssh_port))
         node.start()
         log.info("Started manager %s.", node.label)
 
-    return nodes
+    return nodes, ssh_ports, https_ports
 
 
 def _ensure_cluster_switch(lab: Lab) -> Node:

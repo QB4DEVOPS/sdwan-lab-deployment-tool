@@ -182,7 +182,11 @@ def deploy(
         typer.Option(
             "--pat-port",
             envvar="PAT_PORT",
-            help="Starting PATty port. Manager, Validator +1, Controller +2, Jump SSH +3, Jump VNC +4",
+            help=(
+                "Starting PATty port. Manager HTTPS on this port. "
+                "With --share-nat: Validator SSH +1, Controller SSH +2, "
+                "Jump SSH +3, Jump VNC +4, Manager SSH +5"
+            ),
         ),
     ] = None,
     manager_user: Annotated[
@@ -221,6 +225,30 @@ def deploy(
     ] = "v4",
     retry: Annotated[
         bool, typer.Option("--retry", help="Skip lab creation and resume Manager onboarding")
+    ] = False,
+    print_lab_url: Annotated[
+        bool,
+        typer.Option(
+            "--print-lab-url",
+            help="Print the CML lab page when the lab is created and again when deploy finishes",
+        ),
+    ] = False,
+    open_lab: Annotated[
+        bool,
+        typer.Option(
+            "--open-lab",
+            help="Open the CML lab page in the browser when the lab is created, and print the lab URL",
+        ),
+    ] = False,
+    share_nat: Annotated[
+        bool,
+        typer.Option(
+            "--share-nat",
+            help=(
+                "Connect Manager, Validator, Controller, and Jump to NAT through a Mgmt switch "
+                "and publish their SSH ports. Off unless set. Requires --pat-port"
+            ),
+        ),
     ] = False,
     serial_file: Annotated[
         Optional[Path],
@@ -296,6 +324,9 @@ def deploy(
         log.error("%s", exc)
         raise typer.Exit(1)
     patty = _validate_manager_mode(manager_ip, manager_port, manager_mask, manager_gateway, bridge)
+    if share_nat and not patty:
+        log.error("--share-nat requires --pat-port.")
+        raise typer.Exit(1)
     cml_host, cml_user, cml_password = _cml_credentials()
     _deploy.run(
         cml_host=cml_host,
@@ -325,6 +356,9 @@ def deploy(
         controller_ram=controller_ram,
         validator_cpus=validator_cpus,
         validator_ram=validator_ram,
+        print_lab_url=print_lab_url,
+        open_lab=open_lab,
+        share_nat=share_nat,
     )
 
 
@@ -526,7 +560,11 @@ def restore(
         typer.Option(
             "--pat-port",
             envvar="PAT_PORT",
-            help="Starting PATty port. Manager, Validator +1, Controller +2, Jump SSH +3, Jump VNC +4",
+            help=(
+                "Starting PATty port. Manager HTTPS on this port. "
+                "A shared-NAT backup also republishes Validator SSH +1, "
+                "Controller SSH +2, Jump SSH +3, Jump VNC +4, and Manager SSH +5"
+            ),
         ),
     ] = None,
     manager_user: Annotated[

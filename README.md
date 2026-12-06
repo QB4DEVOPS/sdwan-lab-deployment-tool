@@ -1,3 +1,8 @@
+---
+title: Catalyst SD-WAN Lab Deployment Tool
+description: Deploy Catalyst SD-WAN labs in Cisco Modeling Labs from the command line.
+---
+
 [![Tests](https://github.com/cisco-open/sdwan-lab-deployment-tool/actions/workflows/test.yml/badge.svg)](https://github.com/cisco-open/sdwan-lab-deployment-tool/actions/workflows/test.yml)
 ![Python Support](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-informational "Python Support: 3.11, 3.12, 3.13, 3.14")
 
@@ -111,7 +116,8 @@ Available environment variables:
 | `CML_PASSWORD` | All commands |
 | `LAB_NAME` | `deploy`, `add`, `backup`, `restore`, `delete` |
 | `MANAGER_IP` | `deploy`, `restore` (direct mode) |
-| `MANAGER_PORT` | `deploy`, `restore` (PATty mode) |
+| `MANAGER_PORT` | `deploy`, `restore` (PATty mode; same starting port as `PAT_PORT`) |
+| `PAT_PORT` | `deploy`, `restore` (PATty mode) |
 | `MANAGER_MASK` | `deploy`, `restore` (direct mode) |
 | `MANAGER_GATEWAY` | `deploy`, `restore` (direct mode) |
 | `MANAGER_USER` | `deploy`, `add`, `backup`, `restore` |
@@ -191,7 +197,8 @@ csdwan deploy [OPTIONS] <version>
 | `--manager-ip` | `MANAGER_IP` | Manager IP address (direct mode) |
 | `--manager-mask` | `MANAGER_MASK` | Subnet mask, e.g. `/24` (direct mode) |
 | `--manager-gateway` | `MANAGER_GATEWAY` | Default gateway (direct mode) |
-| `--pat-port` | `PAT_PORT` | Starting PATty port. Manager, Validator +1, Controller +2, Jump SSH +3, Jump VNC +4 |
+| `--pat-port` | `PAT_PORT` | Starting PATty port. Publishes Manager HTTPS on this port. External connects directly to the Manager |
+| `--share-nat` | | Requires `--pat-port`. Adds a Mgmt switch and publishes Validator SSH +1, Controller SSH +2, Jump SSH +3, Jump VNC +4, and Manager SSH +5. Off unless set |
 | `--manager-port` | `MANAGER_PORT` | Same starting port as `--pat-port` |
 | `--manager-user` | `MANAGER_USER` | Manager username (default: `admin`) |
 | `--manager-pass` | `MANAGER_PASSWORD` | Manager password |
@@ -200,6 +207,8 @@ csdwan deploy [OPTIONS] <version>
 | `--bridge` | | Custom CML bridge for Manager (default: System Bridge) |
 | `--dns` | | DNS server for lab nodes |
 | `--retry` | | Resume Manager onboarding without recreating the lab |
+| `--print-lab-url` | | Print the CML lab page when the lab is created and again when deploy finishes. Off unless this flag is set |
+| `--open-lab` | | Open the CML lab page in the browser when the lab is created, and print the lab URL. Off unless this flag is set |
 | `--serial-file` | | Custom `.viptela` serial file |
 | `--pki` | | Certificate signing mode: `enterprise` (default) or `cisco` (requires 20.18.2+) |
 | `--proxy-ip` | `PROXY_IP` | HTTP proxy hostname or IP for Manager's outbound connections |
@@ -222,13 +231,36 @@ csdwan deploy 20.15.1 \
   --lab my-lab
 ```
 
-*PATty mode* — the control plane is reached through CML port mapping (requires `--pat-port`). The Manager uses that port, the Validator the next port, the Controller the one after that, then Jump SSH and Jump VNC:
+*PATty mode* — External NAT connects directly to the Manager (requires `--pat-port`). That port is the Manager website. Validator, Controller, and Jump are not published.
 
 ```sh
 csdwan deploy 20.15.1 --pat-port 2930 --lab my-lab
 ```
 
-That publishes Manager HTTPS on 2930, Validator HTTPS on 2931, Controller HTTPS on 2932, Jump SSH on 2933, and Jump VNC on 2934. `--manager-port` still sets the same starting port.
+Manager HTTPS is on 2930. `--manager-port` sets the same starting port.
+
+*Shared NAT* — `--share-nat` requires `--pat-port`. Deploy inserts a Mgmt switch between External and the servers, and publishes the rest of the control plane:
+
+| Offset | Port with `--pat-port 2930` | Service |
+|---|---|---|
+| +0 | 2930 | Manager HTTPS |
+| +1 | 2931 | Validator SSH |
+| +2 | 2932 | Controller SSH |
+| +3 | 2933 | Jump SSH (`cisco`) |
+| +4 | 2934 | Jump VNC |
+| +5 | 2935 | Manager SSH |
+
+```sh
+csdwan deploy 20.15.1 --pat-port 2930 --lab my-lab --share-nat
+```
+
+**Lab page:**
+
+`--open-lab` opens the CML lab page in your browser as soon as the lab exists, and prints that page. `--print-lab-url` prints the page without opening the browser, once when the lab exists and again when deploy finishes. Without either flag, deploy does neither.
+
+```sh
+csdwan deploy 20.15.1 --pat-port 2930 --lab my-lab --open-lab
+```
 
 **Resource overrides:**
 
@@ -283,6 +315,10 @@ csdwan add 2 sdrouting 17.15.1
 ```
 
 Adding managers deploys additional Manager nodes, sets up the cluster interface, enrolls them into the existing Manager cluster, and signs their certificates. The cluster switch is created automatically in the CML topology.
+
+**PATty ports for added servers:**
+
+On a lab deployed with `--share-nat`, each added Manager, Validator, or Controller is cabled to the Mgmt switch and given the next free PAT. The external port is one higher than the highest `pat:` tag already in the lab. An added Manager takes that port for HTTPS and the next one for SSH, so its website is published. A Validator or Controller takes the next port for SSH. With `--pat-port 3900 --share-nat`, the original nodes use 3900–3905. After those and any later servers, the next Manager might be HTTPS on 3909 and SSH on 3910. The add command prints the ports, for example `HTTPS Manager03 port 3909 SSH Manager03 port 3910`. Edges and SD-Routing nodes are not given a PAT. A lab deployed with only `--pat-port`, or in direct mode, has no Mgmt switch, so `add` leaves the new nodes without a PAT.
 
 ---
 
@@ -341,7 +377,7 @@ csdwan restore [OPTIONS] <backup>
 |---|---|---|
 | `--lab` | `LAB_NAME` | CML lab name |
 | `--manager-ip` | `MANAGER_IP` | Manager IP address (direct mode) |
-| `--pat-port` | `PAT_PORT` | Starting PATty port. Manager, Validator +1, Controller +2, Jump SSH +3, Jump VNC +4 |
+| `--pat-port` | `PAT_PORT` | Starting PATty port. Manager HTTPS uses this port. If the backup already has the shared NAT switch, Validator SSH is +1, Controller SSH +2, Jump SSH +3, Jump VNC +4, and Manager SSH +5. Each extra Manager on that switch gets the next free HTTPS port |
 | `--manager-port` | `MANAGER_PORT` | Same starting port as `--pat-port` |
 | `--manager-mask` | `MANAGER_MASK` | Manager subnet mask (direct mode) |
 | `--manager-gateway` | `MANAGER_GATEWAY` | Manager default gateway (direct mode) |
@@ -567,7 +603,7 @@ A: Always include `platform console serial` in a CLI add-on feature parcel. A WA
 
 **Q: Can I SSH directly to the Manager?**
 
-A: Yes in direct IP mode. In PATty mode, HTTPS for the Manager, Validator, and Controller is published on consecutive ports starting at `--pat-port`, followed by Jump SSH and Jump VNC.
+A: Yes in direct IP mode. With only `--pat-port`, the published service is Manager HTTPS on that port. With `--share-nat` the ports are Manager HTTPS +0, Validator SSH +1, Controller SSH +2, Jump SSH +3, Jump VNC +4, and Manager SSH +5. On a `--share-nat` lab, a Manager added later gets the next HTTPS port and the SSH port after that. A Validator or Controller added later gets the next SSH port.
 
 ## Authors
 

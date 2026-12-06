@@ -21,7 +21,9 @@ from .utils import (
     JUMP_SSH_PORT,
     JUMP_VNC_OFFSET,
     JUMP_VNC_PORT,
+    MANAGER_SSH_OFFSET,
     PAT_HTTPS_PORT,
+    PAT_SSH_PORT,
     SDWAN_CTRL_NODE_DEFS,
     VALIDATOR_PAT_OFFSET,
     Certs,
@@ -454,21 +456,52 @@ def _nodes_on_switches(topology: Any, switch_ids: set[str], node_definition: str
     return found
 
 
+def _used_pat_ports(topology: Any) -> set[int]:
+    ports: set[int] = set()
+    for node in topology_nodes(topology):
+        for tag in node.get("tags") or []:
+            match = re.match(r"^pat:(\d+):\d+$", str(tag))
+            if match:
+                ports.add(int(match.group(1)))
+    return ports
+
+
 def _apply_control_plane_pat(topology: Any, start: int, primary_manager_id: str | None) -> None:
     nodes = {n["id"]: n for n in topology_nodes(topology)}
+    switches = _external_switch_ids(topology)
     if primary_manager_id and primary_manager_id in nodes:
         _set_https_pat_tag(nodes[primary_manager_id], start)
-    switches = _external_switch_ids(topology)
+        on_switch = any(
+            node["id"] == primary_manager_id
+            for node in _nodes_on_switches(topology, switches, "cat-sdwan-manager")
+        )
+        if on_switch:
+            _set_pat_tag(nodes[primary_manager_id], start + MANAGER_SSH_OFFSET, PAT_SSH_PORT)
     validator = _first_by_label(_nodes_on_switches(topology, switches, "cat-sdwan-validator"))
     controller = _first_by_label(_nodes_on_switches(topology, switches, "cat-sdwan-controller"))
     if validator is not None:
-        _set_https_pat_tag(validator, start + VALIDATOR_PAT_OFFSET)
+        _set_pat_tag(validator, start + VALIDATOR_PAT_OFFSET, PAT_SSH_PORT)
     if controller is not None:
-        _set_https_pat_tag(controller, start + CONTROLLER_PAT_OFFSET)
+        _set_pat_tag(controller, start + CONTROLLER_PAT_OFFSET, PAT_SSH_PORT)
     jump = _first_by_label(_nodes_on_switches(topology, switches, "desktop"))
     if jump is not None:
         _set_pat_tag(jump, start + JUMP_SSH_OFFSET, JUMP_SSH_PORT)
         _set_pat_tag(jump, start + JUMP_VNC_OFFSET, JUMP_VNC_PORT)
+    used = _used_pat_ports(topology)
+    extras = [
+        node
+        for node in sorted(
+            _nodes_on_switches(topology, switches, "cat-sdwan-manager"),
+            key=lambda node: str(node.get("label") or node.get("id")),
+        )
+        if node["id"] != primary_manager_id
+    ]
+    for node in extras:
+        port = (max(used) + 1) if used else start
+        if port > 65535:
+            break
+        _set_https_pat_tag(node, port)
+        used.add(port)
 
 
 def _first_by_label(nodes: list[dict[str, Any]]) -> dict[str, Any] | None:
