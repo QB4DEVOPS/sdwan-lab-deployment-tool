@@ -1,0 +1,28 @@
+hostname jump
+# The desktop image creates this account when these variables are set.
+USERNAME=cisco
+PASSWORD=cisco
+if ! id "$USERNAME" >/dev/null 2>&1; then
+  adduser -D -s /bin/ash "$USERNAME"
+fi
+echo "$USERNAME:$PASSWORD" | chpasswd
+ifconfig eth0 up
+udhcpc -i eth0 -n -q -t 10 || true
+ifconfig eth1 172.16.0.10 netmask 255.255.255.0 up
+grep -q '/v3.23/community' /etc/apk/repositories || echo 'https://dl-cdn.alpinelinux.org/alpine/v3.23/community' >> /etc/apk/repositories
+apk update
+apk add xorg-server xf86-video-vesa xf86-video-fbdev xf86-video-modesetting xf86-input-libinput xinit xfce4 xfce4-terminal firefox dbus font-dejavu mesa-dri-gallium openssh x11vnc
+rc-service dbus start || true
+rc-service sshd start || true
+printf '%s\n' 'exec startxfce4' > /root/.xinitrc
+if ! pgrep -f startxfce4 >/dev/null 2>&1; then
+  startx >/var/log/jump-x.log 2>&1 &
+fi
+if ! pgrep -x x11vnc >/dev/null 2>&1; then
+  i=0
+  while [ "$i" -lt 30 ] && [ ! -S /tmp/.X11-unix/X0 ]; do
+    i=$((i + 1))
+    sleep 2
+  done
+  x11vnc -display :0 -forever -shared -rfbport 5900 -nopw -listen 0.0.0.0 >/var/log/jump-vnc.log 2>&1 &
+fi

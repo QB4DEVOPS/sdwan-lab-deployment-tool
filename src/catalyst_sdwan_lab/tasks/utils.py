@@ -97,6 +97,47 @@ def basic_configuration_path(ip_type: str) -> Path:
 
 _MANAGER_NOTE_RE = re.compile(r"manager_external_ip\s*=\s*(.+):(\d+)")
 
+# PATty publishes Manager HTTPS, then SSH for Validator and Controller,
+# then the Jump host's SSH and VNC, then Manager SSH.
+PAT_HTTPS_PORT = 443
+PAT_SSH_PORT = 22
+VALIDATOR_PAT_OFFSET = 1
+CONTROLLER_PAT_OFFSET = 2
+JUMP_SSH_OFFSET = 3
+JUMP_VNC_OFFSET = 4
+MANAGER_SSH_OFFSET = 5
+JUMP_SSH_PORT = PAT_SSH_PORT
+JUMP_VNC_PORT = 5900
+MAX_PAT_START = 65535 - MANAGER_SSH_OFFSET
+
+
+class PatPortError(ValueError):
+    """Starting PAT port is missing, conflicting, or too high to cover every controller."""
+
+
+def resolve_pat_port(pat_port: int | None, manager_port: int | None) -> int | None:
+    """Return the first external PAT port.
+
+    ``--pat-port`` is the start. ``--manager-port`` is the same start, kept so
+    existing commands still work. Validator SSH, Controller SSH, Jump SSH,
+    Jump VNC, and Manager SSH use the next five ports. Returns None when neither
+    value is set.
+    """
+    if pat_port is not None and manager_port is not None and pat_port != manager_port:
+        raise PatPortError(
+            f"--pat-port ({pat_port}) and --manager-port ({manager_port}) both set the "
+            "starting PAT port. Use one, or pass the same value."
+        )
+    port = pat_port if pat_port is not None else manager_port
+    if port is not None and not 1 <= port <= MAX_PAT_START:
+        raise PatPortError(
+            "Starting PAT port must be from 1 to "
+            f"{MAX_PAT_START} so Manager HTTPS, Validator SSH, Controller SSH, Jump SSH, "
+            "Jump VNC, and Manager SSH each get a port. "
+            f"Got {port}."
+        )
+    return port
+
 _CRYPT64 = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _SHA512_TRANSPOSE = (
     42, 21,  0,  1, 43, 22, 23,  2, 44, 45, 24,  3,  4, 46, 25, 26,

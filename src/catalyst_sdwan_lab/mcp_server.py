@@ -23,7 +23,7 @@ from catalyst_sdwan_lab.tasks import images as _images
 from catalyst_sdwan_lab.tasks import restore as _restore
 from catalyst_sdwan_lab.tasks import setup as _setup
 from catalyst_sdwan_lab.tasks import sign as _sign
-from catalyst_sdwan_lab.tasks.utils import DEFAULT_SERIAL_FILE
+from catalyst_sdwan_lab.tasks.utils import DEFAULT_SERIAL_FILE, PatPortError, resolve_pat_port
 
 from ._mcp_adapter import capture_task_async, poll_job, start_job
 
@@ -125,6 +125,7 @@ async def deploy(
     manager_password: str,
     lab_name: str,
     manager_port: int | None = None,
+    pat_port: int | None = None,
     manager_ip: str | None = None,
     manager_mask: str | None = None,
     manager_gateway: str | None = None,
@@ -133,6 +134,9 @@ async def deploy(
     dns_server: str = "192.168.255.1",
     ip_type: str = "v4",
     retry: bool = False,
+    print_lab_url: bool = False,
+    open_lab: bool = False,
+    share_nat: bool = False,
     serial_file: str | None = None,
     pki: str = "enterprise",
     proxy_ip: str = "",
@@ -158,14 +162,20 @@ async def deploy(
     This is a long-running operation (5-15 minutes typically).
 
     Connectivity modes:
-    - PATty mode: provide manager_port (Manager accessed via CML port mapping)
+    - PATty mode: provide pat_port (or manager_port). Manager HTTPS uses that port.
+      share_nat also connects Validator, Controller, and Jump through a Mgmt switch
+      and publishes Validator SSH +1, Controller SSH +2, Jump SSH +3, Jump VNC +4,
+      and Manager SSH +5.
     - Direct mode: provide manager_ip, manager_mask, and manager_gateway
 
     Args:
         version: SD-WAN software version (e.g. "20.15.1")
         manager_password: SD-WAN Manager password (must not be "admin")
         lab_name: Name for the CML lab
-        manager_port: PATty external port (enables PATty mode)
+        manager_port: Starting PATty port (same as pat_port)
+        pat_port: Starting PATty port. Manager HTTPS on this port. A shared-NAT
+            backup also republishes Validator SSH +1, Controller SSH +2,
+            Jump SSH +3, Jump VNC +4, and Manager SSH +5
         manager_ip: Manager IP address (direct mode)
         manager_mask: Subnet mask e.g. "/24" (direct mode)
         manager_gateway: Default gateway (direct mode)
@@ -174,6 +184,10 @@ async def deploy(
         dns_server: DNS server for lab nodes (default: "192.168.255.1")
         ip_type: Overlay IP type: "v4", "v6", or "dual"
         retry: Resume Manager onboarding without recreating the lab
+        print_lab_url: Print the CML lab page when the lab is created and again
+            when deploy finishes. Off unless set.
+        open_lab: Open the CML lab page in the browser when the lab is created
+            and print the lab URL. Off unless set.
         serial_file: Path to custom .viptela serial file
         pki: Certificate signing mode: "enterprise" or "cisco"
         proxy_ip: HTTP proxy hostname or IP
@@ -191,15 +205,20 @@ async def deploy(
     """
     host, user, password = _cml_creds(cml_host, cml_user, cml_password)
 
+    try:
+        manager_port = resolve_pat_port(pat_port, manager_port)
+    except PatPortError as exc:
+        return f"Error: {exc}"
+
     patty = manager_port is not None
     if patty and any([manager_ip, manager_mask, manager_gateway, bridge]):
         return (
-            "Error: manager_port (PATty mode) cannot be combined with "
+            "Error: pat_port (PATty mode) cannot be combined with "
             "manager_ip/mask/gateway/bridge."
         )
     if not patty and not all([manager_ip, manager_mask, manager_gateway]):
         return (
-            "Error: Provide manager_port for PATty mode, or all of "
+            "Error: Provide pat_port for PATty mode, or all of "
             "manager_ip + manager_mask + manager_gateway for direct mode."
         )
 
@@ -222,6 +241,9 @@ async def deploy(
         ip_type=ip_type,
         retry=retry,
         patty=patty,
+        print_lab_url=print_lab_url,
+        open_lab=open_lab,
+        share_nat=share_nat,
         serial_file=Path(serial_file) if serial_file else DEFAULT_SERIAL_FILE,
         pki=pki,
         proxy_ip=proxy_ip,
@@ -416,6 +438,7 @@ async def restore_lab(
     lab_name: str,
     manager_password: str,
     manager_port: int | None = None,
+    pat_port: int | None = None,
     manager_ip: str | None = None,
     manager_mask: str | None = None,
     manager_gateway: str | None = None,
@@ -440,7 +463,10 @@ async def restore_lab(
         backup_path: Path to backup zip file or directory
         lab_name: Name for the restored lab
         manager_password: SD-WAN Manager password
-        manager_port: PATty external port (enables PATty mode)
+        manager_port: Starting PATty port (same as pat_port)
+        pat_port: Starting PATty port. Manager HTTPS on this port. A shared-NAT
+            backup also republishes Validator SSH +1, Controller SSH +2,
+            Jump SSH +3, Jump VNC +4, and Manager SSH +5
         manager_ip: Manager IP address (direct mode)
         manager_mask: Subnet mask (direct mode)
         manager_gateway: Default gateway (direct mode)
@@ -460,10 +486,15 @@ async def restore_lab(
     """
     host, user, password = _cml_creds(cml_host, cml_user, cml_password)
 
+    try:
+        manager_port = resolve_pat_port(pat_port, manager_port)
+    except PatPortError as exc:
+        return f"Error: {exc}"
+
     patty = manager_port is not None
     if not patty and not all([manager_ip, manager_mask, manager_gateway]):
         return (
-            "Error: Provide manager_port for PATty mode, or all of "
+            "Error: Provide pat_port for PATty mode, or all of "
             "manager_ip + manager_mask + manager_gateway for direct mode."
         )
 

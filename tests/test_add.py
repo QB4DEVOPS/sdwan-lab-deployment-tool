@@ -1,7 +1,9 @@
 from unittest.mock import MagicMock, patch
 
+import httpx2
 import pytest
 from typer import Exit
+from virl2_client.exceptions import APIError
 
 from catalyst_sdwan_lab.manager_client import ManagerAPIError, ManagerClient
 from catalyst_sdwan_lab.tasks.add import (
@@ -12,6 +14,8 @@ from catalyst_sdwan_lab.tasks.add import (
     _add_sdwan_node,
     _add_to_manager_retrying,
     _add_wan_edge_node,
+    _assign_pat,
+    _assign_server_ssh_pat,
     _drop_unsupported_variables,
     _next_device_num,
     _next_system_ip_num,
@@ -504,3 +508,46 @@ class TestDropUnsupportedVariables:
     def test_empty_allowed_drops_everything(self) -> None:
         variables = [{"name": "system_ip", "value": "10.0.0.1"}]
         assert _drop_unsupported_variables(variables, set()) == []
+
+
+class TestAssignServerSshPat:
+    def test_cml_rejection_exits_with_a_message(self) -> None:
+        lab = MagicMock()
+        node = MagicMock()
+        node.label = "Manager02"
+        eth0 = MagicMock()
+        eth0.connected = False
+        request = httpx2.Request("PUT", "https://cml.example/api")
+        response = httpx2.Response(400, request=request, text="node not running")
+        lab.create_link.side_effect = APIError(
+            "Not starting interface, node not running",
+            request=request,
+            response=response,
+        )
+        mgmt = MagicMock()
+        mgmt.next_available_interface.return_value = MagicMock()
+        with (
+            patch("catalyst_sdwan_lab.tasks.add._mgmt_switch", return_value=mgmt),
+            patch("catalyst_sdwan_lab.tasks.add._used_pat_ports", return_value={3905}),
+            patch("catalyst_sdwan_lab.tasks.add._sync_until_interface", return_value=eth0),
+            pytest.raises(Exit),
+        ):
+            _assign_server_ssh_pat(lab, node)
+        node.add_tag.assert_not_called()
+        node.start.assert_not_called()
+
+    def test_manager_https_uses_the_next_port(self) -> None:
+        lab = MagicMock()
+        node = MagicMock()
+        node.label = "Manager03"
+        eth0 = MagicMock()
+        eth0.connected = True
+        with (
+            patch("catalyst_sdwan_lab.tasks.add._mgmt_switch", return_value=MagicMock()),
+            patch("catalyst_sdwan_lab.tasks.add._used_pat_ports", return_value={3908}),
+            patch("catalyst_sdwan_lab.tasks.add._sync_until_interface", return_value=eth0),
+        ):
+            port = _assign_pat(lab, node, 443)
+        assert port == 3909
+        node.add_tag.assert_called_once_with("pat:3909:443")
+        lab.create_link.assert_not_called()

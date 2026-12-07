@@ -17,7 +17,12 @@ from catalyst_sdwan_lab.tasks import images as _images
 from catalyst_sdwan_lab.tasks import restore as _restore
 from catalyst_sdwan_lab.tasks import setup as _setup
 from catalyst_sdwan_lab.tasks import sign as _sign
-from catalyst_sdwan_lab.tasks.utils import DEFAULT_SERIAL_FILE, console
+from catalyst_sdwan_lab.tasks.utils import (
+    DEFAULT_SERIAL_FILE,
+    PatPortError,
+    console,
+    resolve_pat_port,
+)
 
 app = typer.Typer(no_args_is_help=True)
 images_app = typer.Typer(no_args_is_help=True)
@@ -58,13 +63,13 @@ def _validate_manager_mode(
         ]
         if forbidden:
             log.error(
-                "--manager-port (PATty mode) cannot be combined with %s.",
+                "--pat-port (PATty mode) cannot be combined with %s.",
                 ", ".join(forbidden),
             )
             raise typer.Exit(1)
     elif not any([manager_ip, manager_mask, manager_gateway]):
         log.error(
-            "Specify --manager-port for PATty mode, or "
+            "Specify --pat-port for PATty mode, or "
             "--manager-ip / --manager-mask / --manager-gateway for direct mode."
         )
         raise typer.Exit(1)
@@ -166,7 +171,23 @@ def deploy(
     ] = None,
     manager_port: Annotated[
         Optional[int],
-        typer.Option("--manager-port", envvar="MANAGER_PORT", help="PATty port; enables PATty"),
+        typer.Option(
+            "--manager-port",
+            envvar="MANAGER_PORT",
+            help="Starting PATty port (same as --pat-port)",
+        ),
+    ] = None,
+    pat_port: Annotated[
+        Optional[int],
+        typer.Option(
+            "--pat-port",
+            envvar="PAT_PORT",
+            help=(
+                "Starting PATty port. Manager HTTPS on this port. "
+                "With --share-nat: Validator SSH +1, Controller SSH +2, "
+                "Jump SSH +3, Jump VNC +4, Manager SSH +5"
+            ),
+        ),
     ] = None,
     manager_user: Annotated[
         str, typer.Option("--manager-user", envvar="MANAGER_USER", help="Manager username",
@@ -204,6 +225,30 @@ def deploy(
     ] = "v4",
     retry: Annotated[
         bool, typer.Option("--retry", help="Skip lab creation and resume Manager onboarding")
+    ] = False,
+    print_lab_url: Annotated[
+        bool,
+        typer.Option(
+            "--print-lab-url",
+            help="Print the CML lab page when the lab is created and again when deploy finishes",
+        ),
+    ] = False,
+    open_lab: Annotated[
+        bool,
+        typer.Option(
+            "--open-lab",
+            help="Open the CML lab page in the browser when the lab is created, and print the lab URL",
+        ),
+    ] = False,
+    share_nat: Annotated[
+        bool,
+        typer.Option(
+            "--share-nat",
+            help=(
+                "Connect Manager, Validator, Controller, and Jump to NAT through a Mgmt switch "
+                "and publish their SSH ports. Off unless set. Requires --pat-port"
+            ),
+        ),
     ] = False,
     serial_file: Annotated[
         Optional[Path],
@@ -264,7 +309,7 @@ def deploy(
     if manager_ip and manager_ip.lower().startswith("pat:"):
         log.error(
             "The 'pat:<port>' syntax is no longer supported. "
-            "Use --manager-port <port> instead."
+            "Use --pat-port <port> instead."
         )
         raise typer.Exit(1)
     if manager_ip:
@@ -273,7 +318,15 @@ def deploy(
         except ValueError:
             log.error("--manager-ip must be a valid IP address, got: %s", manager_ip)
             raise typer.Exit(1)
+    try:
+        manager_port = resolve_pat_port(pat_port, manager_port)
+    except PatPortError as exc:
+        log.error("%s", exc)
+        raise typer.Exit(1)
     patty = _validate_manager_mode(manager_ip, manager_port, manager_mask, manager_gateway, bridge)
+    if share_nat and not patty:
+        log.error("--share-nat requires --pat-port.")
+        raise typer.Exit(1)
     cml_host, cml_user, cml_password = _cml_credentials()
     _deploy.run(
         cml_host=cml_host,
@@ -303,6 +356,9 @@ def deploy(
         controller_ram=controller_ram,
         validator_cpus=validator_cpus,
         validator_ram=validator_ram,
+        print_lab_url=print_lab_url,
+        open_lab=open_lab,
+        share_nat=share_nat,
     )
 
 
@@ -493,7 +549,23 @@ def restore(
     ] = None,
     manager_port: Annotated[
         Optional[int],
-        typer.Option("--manager-port", envvar="MANAGER_PORT", help="PATty port; enables PATty"),
+        typer.Option(
+            "--manager-port",
+            envvar="MANAGER_PORT",
+            help="Starting PATty port (same as --pat-port)",
+        ),
+    ] = None,
+    pat_port: Annotated[
+        Optional[int],
+        typer.Option(
+            "--pat-port",
+            envvar="PAT_PORT",
+            help=(
+                "Starting PATty port. Manager HTTPS on this port. "
+                "A shared-NAT backup also republishes Validator SSH +1, "
+                "Controller SSH +2, Jump SSH +3, Jump VNC +4, and Manager SSH +5"
+            ),
+        ),
     ] = None,
     manager_user: Annotated[
         str, typer.Option("--manager-user", envvar="MANAGER_USER", help="Manager username",
@@ -557,6 +629,11 @@ def restore(
     """Restore a Catalyst SD-WAN lab from a backup archive."""
     if pki not in ("enterprise", "cisco"):
         log.error("--pki must be 'enterprise' or 'cisco', got: %s", pki)
+        raise typer.Exit(1)
+    try:
+        manager_port = resolve_pat_port(pat_port, manager_port)
+    except PatPortError as exc:
+        log.error("%s", exc)
         raise typer.Exit(1)
     patty = _validate_manager_mode(manager_ip, manager_port, manager_mask, manager_gateway)
     cml_host, cml_user, cml_password = _cml_credentials()

@@ -100,6 +100,11 @@ write_files:
           <vpn-id>512</vpn-id>
           <interface>
             <if-name>eth0</if-name>
+{% if share_nat %}
+            <ip>
+              <dhcp-client>true</dhcp-client>
+            </ip>
+{% endif %}
             <shutdown>false</shutdown>
           </interface>
         </vpn-instance>

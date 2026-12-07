@@ -14,7 +14,10 @@ from catalyst_sdwan_lab.tasks.deploy import (
     _TOPOLOGY_ENV,
     _attach_controller_template,
     _check_ip_free,
+    _cml_lab_url,
     _find_lab,
+    _lab_link,
+    _present_lab,
     _import_controller_templates,
     _restore_basic_configuration,
     _template_post_body,
@@ -464,13 +467,50 @@ class TestLoadCerts:
         assert certs.chain == "chain-content"
 
 
+class TestCmlLabUrl:
+    def test_adds_https_when_host_has_no_scheme(self) -> None:
+        assert (
+            _cml_lab_url("cml.example.com", "11111111-2222-4333-8444-555555555555")
+            == "https://cml.example.com/lab/11111111-2222-4333-8444-555555555555"
+        )
+
+    def test_keeps_an_existing_scheme(self) -> None:
+        assert (
+            _cml_lab_url("https://cml.example.com/", "abc")
+            == "https://cml.example.com/lab/abc"
+        )
+
+    def test_link_label_is_the_url(self) -> None:
+        url = "https://cml.example.com/lab/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        assert _lab_link(url) == f"[link={url}]{url}[/link]"
+
+    def test_open_lab_also_prints_the_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        opened: list[str] = []
+        printed: list[str] = []
+        monkeypatch.setattr(
+            "catalyst_sdwan_lab.tasks.deploy.webbrowser.open",
+            lambda url: opened.append(url) or True,
+        )
+        monkeypatch.setattr(
+            "catalyst_sdwan_lab.tasks.deploy._print_lab_link",
+            printed.append,
+        )
+        _present_lab(
+            "https://cml.example.com/lab/abc",
+            print_lab_url=False,
+            open_lab=True,
+        )
+        assert opened == ["https://cml.example.com/lab/abc"]
+        assert printed == ["https://cml.example.com/lab/abc"]
+
+
 class TestFindLab:
     def test_finds_matching_lab(self) -> None:
         cml = MagicMock()
         lab = MagicMock()
         lab.notes = "manager_external_ip = 10.0.0.1:8443\nother"
         cml.all_labs.return_value = [lab]
-        _find_lab(cml, "10.0.0.1", 8443)
+        assert _find_lab(cml, "10.0.0.1", 8443) is lab
 
     def test_exits_if_ip_does_not_match(self) -> None:
         cml = MagicMock()
@@ -580,3 +620,71 @@ class TestBaseTopologyResources:
             node = self._node(topology, label)
             assert node["cpus"] is None
             assert node["ram"] is None
+
+    def test_direct_mode_connects_only_the_manager_to_external(self) -> None:
+        topology = self._render()
+        assert "Mgmt" not in {n["label"] for n in topology["nodes"]}
+        link = next(item for item in topology["links"] if item["id"] == "l2")
+        assert {link["n1"], link["n2"]} == {"n5", "n0"}
+
+    def test_patty_without_share_nat_connects_external_to_the_manager(self) -> None:
+        topology = self._render(
+            patty_used=True,
+            share_nat=False,
+            manager_port=2930,
+            bridge="NAT",
+        )
+        labels = {node["label"] for node in topology["nodes"]}
+        assert "Mgmt" not in labels
+        assert "Jump" not in labels
+        link = next(item for item in topology["links"] if item["id"] == "l2")
+        assert {link["n1"], link["n2"]} == {"n5", "n0"}
+        assert self._node(topology, "Manager01")["tags"] == ["pat:2930:443"]
+        assert self._node(topology, "Validator01")["tags"] == []
+        assert self._node(topology, "Controller01")["tags"] == []
+
+    def test_patty_connects_control_plane_to_nat_switch(self) -> None:
+        topology = self._render(
+            patty_used=True,
+            share_nat=True,
+            manager_port=2930,
+            validator_pat_port=2931,
+            controller_pat_port=2932,
+            jump_ssh_port=2933,
+            jump_vnc_port=2934,
+            manager_ssh_port=2935,
+            alpine_image="alpine-desktop-test",
+            bridge="NAT",
+        )
+        mgmt = self._node(topology, "Mgmt")
+        assert mgmt["node_definition"] == "unmanaged_switch"
+        links = {
+            (link["n1"], link["i1"], link["n2"], link["i2"])
+            for link in topology["links"]
+        }
+        assert ("n5", "i0", "n9", "i0") in links
+        assert ("n0", "i0", "n9", "i1") in links
+        assert ("n2", "i0", "n9", "i2") in links
+        assert ("n1", "i0", "n9", "i3") in links
+        assert ("n5", "i0", "n0", "i0") not in links
+        assert self._node(topology, "Manager01")["tags"] == ["pat:2930:443", "pat:2935:22"]
+        assert self._node(topology, "Validator01")["tags"] == ["pat:2931:22"]
+        assert self._node(topology, "Controller01")["tags"] == ["pat:2932:22"]
+        jump = self._node(topology, "Jump")
+        assert jump["node_definition"] == "desktop"
+        assert jump["tags"] == ["pat:2933:22", "pat:2934:5900"]
+        assert ("n10", "i0", "n9", "i4") in links
+        assert ("n10", "i1", "n3", "i4") in links
+        assert "172.16.0.10" in jump["configuration"]
+        assert "startxfce4" in jump["configuration"]
+        assert "sshd" in jump["configuration"]
+        assert "x11vnc" in jump["configuration"]
+        assert "<dhcp-client>true</dhcp-client>" in self._node(topology, "Validator01")["configuration"]
+        assert "<dhcp-client>true</dhcp-client>" in self._node(topology, "Controller01")["configuration"]
+        notes = topology["lab"]["notes"]
+        assert "manager_external_ip = :2930" in notes or "2930" in notes
+        assert "manager_ssh" in notes
+        assert "validator_ssh" in notes
+        assert "controller_ssh" in notes
+        assert "jump_ssh" in notes
+        assert "jump_vnc" in notes

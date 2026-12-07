@@ -4,6 +4,7 @@ import logging
 import platform
 import re
 import subprocess
+import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -17,9 +18,14 @@ from catalyst_sdwan_lab.manager_client import ManagerAPIError, ManagerClient
 
 from .utils import (
     CML_DEPLOY_TEMPLATES_DIR,
+    CONTROLLER_PAT_OFFSET,
     CONTROLLER_TEMPLATES_DIR,
+    JUMP_SSH_OFFSET,
+    JUMP_VNC_OFFSET,
+    MANAGER_SSH_OFFSET,
     SDWAN_CTRL_NODE_DEFS,
     VALIDATOR_FQDN,
+    VALIDATOR_PAT_OFFSET,
     Certs,
     basic_configuration_path,
     configure_controller_network_settings,
@@ -79,6 +85,9 @@ def run(
     controller_ram: int | None = None,
     validator_cpus: int | None = None,
     validator_ram: int | None = None,
+    print_lab_url: bool = False,
+    open_lab: bool = False,
+    share_nat: bool = False,
 ) -> None:
     if manager_password == "admin":
         log.error("Cannot use default credentials. Update Manager password and try again.")
@@ -117,11 +126,14 @@ def run(
         try:
             if retry:
                 update("Locating existing lab...")
-                _find_lab(cml, manager_ip, manager_port)
+                lab = _find_lab(cml, manager_ip, manager_port)
+                lab_url = _cml_lab_url(cml_host, lab.id)
+                _present_lab(lab_url, print_lab_url=print_lab_url, open_lab=open_lab)
             else:
                 update(f"Creating lab {lab_name}...")
-                _create_lab(
+                lab = _create_lab(
                     cml,
+                    cml_host,
                     lab_name=lab_name,
                     images=images,
                     certs=certs,
@@ -136,13 +148,17 @@ def run(
                     dns_server=dns_server,
                     ip_type=ip_type,
                     patty=patty,
+                    share_nat=share_nat,
                     manager_cpus=manager_cpus,
                     manager_ram=manager_ram,
                     controller_cpus=controller_cpus,
                     controller_ram=controller_ram,
                     validator_cpus=validator_cpus,
                     validator_ram=validator_ram,
+                    print_lab_url=print_lab_url,
+                    open_lab=open_lab,
                 )
+                lab_url = _cml_lab_url(cml_host, lab.id)
 
             update("Waiting for SD-WAN Manager...")
             client = wait_for_manager(
@@ -202,7 +218,44 @@ def run(
         "Deploy complete. Manager: https://%s:%s  org: %s  version: %s",
         manager_ip, manager_port, org_name, version,
     )
-    console.print(f"[green]Deploy complete.[/green] Manager: https://{escape(manager_ip)}:{manager_port}")
+    if patty and share_nat:
+        validator_port = manager_port + VALIDATOR_PAT_OFFSET
+        controller_port = manager_port + CONTROLLER_PAT_OFFSET
+        jump_ssh_port = manager_port + JUMP_SSH_OFFSET
+        jump_vnc_port = manager_port + JUMP_VNC_OFFSET
+        manager_ssh_port = manager_port + MANAGER_SSH_OFFSET
+        log.info(
+            "PAT Manager HTTPS %s, Validator SSH %s, Controller SSH %s, "
+            "Jump SSH %s, Jump VNC %s, Manager SSH %s",
+            manager_port,
+            validator_port,
+            controller_port,
+            jump_ssh_port,
+            jump_vnc_port,
+            manager_ssh_port,
+        )
+        show_lab_url = print_lab_url or open_lab
+        lab_line = f"  Lab:          {_lab_link(lab_url)}\n" if show_lab_url else ""
+        console.print(
+            "[green]Deploy complete.[/green]\n"
+            f"{lab_line}"
+            f"  Manager:      https://{escape(manager_ip)}:{manager_port}\n"
+            f"  Manager SSH:  ssh admin@{escape(manager_ip)} -p {manager_ssh_port}\n"
+            f"  Validator:    ssh admin@{escape(manager_ip)} -p {validator_port}\n"
+            f"  Controller:   ssh admin@{escape(manager_ip)} -p {controller_port}\n"
+            f"  Jump SSH:     ssh cisco@{escape(manager_ip)} -p {jump_ssh_port}\n"
+            f"  Jump VNC:     {escape(manager_ip)}:{jump_vnc_port}"
+        )
+    elif print_lab_url or open_lab:
+        console.print(
+            "[green]Deploy complete.[/green]\n"
+            f"  Lab:     {_lab_link(lab_url)}\n"
+            f"  Manager: https://{escape(manager_ip)}:{manager_port}"
+        )
+    else:
+        console.print(
+            f"[green]Deploy complete.[/green] Manager: https://{escape(manager_ip)}:{manager_port}"
+        )
 
 
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -307,12 +360,41 @@ def _check_images(cml: ClientLibrary, version: str) -> _Images:
     )
 
 
-def _find_lab(cml: ClientLibrary, manager_ip: str, manager_port: int) -> None:
+def _cml_lab_url(cml_host: str, lab_id: str) -> str:
+    host = cml_host.strip().rstrip("/")
+    if "://" not in host:
+        host = f"https://{host}"
+    return f"{host}/lab/{lab_id}"
+
+
+def _lab_link(lab_url: str) -> str:
+    return f"[link={lab_url}]{escape(lab_url)}[/link]"
+
+
+def _print_lab_link(lab_url: str) -> None:
+    log.info("Lab: %s", lab_url)
+    console.print(f"Lab: {_lab_link(lab_url)}")
+
+
+def _present_lab(lab_url: str, *, print_lab_url: bool, open_lab: bool) -> None:
+    """Show the lab page. Opening it still prints the URL."""
+    if open_lab:
+        log.info("Opening lab page.")
+        try:
+            if not webbrowser.open(lab_url):
+                log.warning("Could not open the lab page.")
+        except Exception as exc:
+            log.warning("Could not open the lab page: %s", exc)
+    if print_lab_url or open_lab:
+        _print_lab_link(lab_url)
+
+
+def _find_lab(cml: ClientLibrary, manager_ip: str, manager_port: int) -> Any:
     needle = f"manager_external_ip = {manager_ip}:{manager_port}"
     for lab in cml.all_labs(show_all=True):
         if lab.notes and needle in lab.notes:
             log.info("Found existing lab: %s", lab.title)
-            return
+            return lab
     log.error(
         "Retry flag set but no lab found with Manager IP %s:%s.", manager_ip, manager_port
     )
@@ -321,6 +403,7 @@ def _find_lab(cml: ClientLibrary, manager_ip: str, manager_port: int) -> None:
 
 def _create_lab(
     cml: ClientLibrary,
+    cml_host: str,
     lab_name: str,
     images: _Images,
     certs: Certs,
@@ -335,12 +418,15 @@ def _create_lab(
     dns_server: str,
     ip_type: str,
     patty: bool,
+    share_nat: bool = False,
     manager_cpus: int | None = None,
     manager_ram: int | None = None,
     controller_cpus: int | None = None,
     controller_ram: int | None = None,
     validator_cpus: int | None = None,
     validator_ram: int | None = None,
+    print_lab_url: bool = False,
+    open_lab: bool = False,
 ) -> Any:
     existing = [lab.title for lab in cml.all_labs(show_all=True)]
     if lab_name in existing:
@@ -377,7 +463,14 @@ def _create_lab(
         dns_server=dns_server,
         ip_type=ip_type,
         manager_port=manager_port,
+        validator_pat_port=manager_port + VALIDATOR_PAT_OFFSET,
+        controller_pat_port=manager_port + CONTROLLER_PAT_OFFSET,
+        jump_ssh_port=manager_port + JUMP_SSH_OFFSET,
+        jump_vnc_port=manager_port + JUMP_VNC_OFFSET,
+        manager_ssh_port=manager_port + MANAGER_SSH_OFFSET,
+        alpine_image=_desktop_image_id(cml) if share_nat else "",
         patty_used=patty,
+        share_nat=share_nat,
         password_change_time=now,
         persona="COMPUTE_AND_DATA",
         manager_cpus=manager_cpus,
@@ -390,9 +483,22 @@ def _create_lab(
 
     log.info("Importing lab '%s' to CML...", lab_name)
     lab = cml.import_lab(topology, lab_name)
+    _present_lab(
+        _cml_lab_url(cml_host, lab.id),
+        print_lab_url=print_lab_url,
+        open_lab=open_lab,
+    )
     log.info("Starting lab nodes...")
     lab.start()
     return lab
+
+
+def _desktop_image_id(cml: ClientLibrary) -> str:
+    images = cml.definitions.image_definitions_for_node_definition("desktop")
+    if not images:
+        log.warning("No Alpine desktop image in CML. Jump host will not be added.")
+        return ""
+    return images[0]["id"]
 
 
 def _check_ip_free(ip: str) -> None:

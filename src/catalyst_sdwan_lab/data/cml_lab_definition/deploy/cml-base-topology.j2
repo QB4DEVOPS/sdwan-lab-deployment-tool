@@ -25,7 +25,7 @@ annotations:
     text_unit: pt
     thickness: 1
     type: text
-    x1: -720.0
+    x1: -1100.0
     y1: -40.0
     z_index: 0
 nodes:
@@ -47,6 +47,9 @@ nodes:
 {% if patty_used %}
     tags:
       - pat:{{ manager_port }}:443
+{% if share_nat %}
+      - pat:{{ manager_ssh_port }}:22
+{% endif %}
 {% else %}
     tags: []
 {% endif %}
@@ -84,7 +87,12 @@ nodes:
     label: Controller{{ controller_num }}
     node_definition: cat-sdwan-controller
     ram: {{ controller_ram or 'null' }}
+{% if share_nat %}
+    tags:
+      - pat:{{ controller_pat_port }}:22
+{% else %}
     tags: []
+{% endif %}
     x: -40
     y: -80
     interfaces:
@@ -119,7 +127,12 @@ nodes:
     label: Validator{{ validator_num }}
     node_definition: cat-sdwan-validator
     ram: {{ validator_ram or 'null' }}
+{% if share_nat %}
+    tags:
+      - pat:{{ validator_pat_port }}:22
+{% else %}
     tags: []
+{% endif %}
     x: -160
     y: -80
     interfaces:
@@ -935,6 +948,60 @@ nodes:
         label: port
         slot: 0
         type: physical
+{% if share_nat %}
+  - boot_disk_size: null
+    configuration: ums-pat-mgmt
+    cpu_limit: null
+    cpus: null
+    data_volume: null
+    hide_links: true
+    id: n9
+    image_definition: null
+    label: Mgmt
+    node_definition: unmanaged_switch
+    ram: null
+    tags: []
+    x: -400
+    y: -200
+    interfaces:
+{% for i in range(32) %}
+      - id: i{{ i }}
+        label: port{{ i }}
+        slot: {{ i }}
+        type: physical
+{% endfor %}
+{% if alpine_image %}
+  - boot_disk_size: null
+    configuration: |-
+{% filter indent(width=6, first=True) %}
+{% include 'jump-cloud-init.j2' %}
+{% endfilter %}
+
+    cpu_limit: null
+    cpus: 2
+    data_volume: null
+    hide_links: false
+    id: n10
+    image_definition: {{ alpine_image }}
+    label: Jump
+    node_definition: desktop
+    ram: 2048
+    tags:
+      - pat:{{ jump_ssh_port }}:22
+      - pat:{{ jump_vnc_port }}:5900
+    x: -520
+    y: 0
+    interfaces:
+      - id: i0
+        label: eth0
+        slot: 0
+        type: physical
+      - id: i1
+        label: eth1
+        slot: 1
+        type: physical
+{% endif %}
+{% endif %}
 links:
   - id: l0
     n1: n0
@@ -950,6 +1017,52 @@ links:
     i2: i2
     conditioning: {}
     label: Validator{{ validator_num }}-ge0/0<->VPN0-port2
+{% if share_nat %}
+  - id: l2
+    n1: n5
+    n2: n9
+    i1: i0
+    i2: i0
+    conditioning: {}
+    label: External-port<->Mgmt-port0
+  - id: l8
+    n1: n0
+    n2: n9
+    i1: i0
+    i2: i1
+    conditioning: {}
+    label: Manager0{{ manager_num }}-eth0<->Mgmt-port1
+  - id: l9
+    n1: n2
+    n2: n9
+    i1: i0
+    i2: i2
+    conditioning: {}
+    label: Validator{{ validator_num }}-eth0<->Mgmt-port2
+  - id: l10
+    n1: n1
+    n2: n9
+    i1: i0
+    i2: i3
+    conditioning: {}
+    label: Controller{{ controller_num }}-eth0<->Mgmt-port3
+{% if alpine_image %}
+  - id: l11
+    n1: n10
+    n2: n9
+    i1: i0
+    i2: i4
+    conditioning: {}
+    label: Jump-eth0<->Mgmt-port4
+  - id: l12
+    n1: n10
+    n2: n3
+    i1: i1
+    i2: i4
+    conditioning: {}
+    label: Jump-eth1<->VPN0-port4
+{% endif %}
+{% else %}
   - id: l2
     n1: n5
     n2: n0
@@ -957,6 +1070,7 @@ links:
     i2: i0
     conditioning: {}
     label: External-port<->Manager0{{ manager_num }}-eth0
+{% endif %}
   - id: l3
     n1: n1
     n2: n3
@@ -997,6 +1111,15 @@ lab:
   notes: |-
     -- Do not delete this text --
     manager_external_ip = {{ manager_external_ip }}:{{ manager_port }}
+{% if share_nat %}
+    manager_ssh = {{ manager_external_ip }}:{{ manager_ssh_port }}
+    validator_ssh = {{ manager_external_ip }}:{{ validator_pat_port }}
+    controller_ssh = {{ manager_external_ip }}:{{ controller_pat_port }}
+{% if alpine_image %}
+    jump_ssh = {{ manager_external_ip }}:{{ jump_ssh_port }}
+    jump_vnc = {{ manager_external_ip }}:{{ jump_vnc_port }}
+{% endif %}
+{% endif %}
     -- Do not delete this text --
   title: '{{ title }}'
   version: 0.2.1

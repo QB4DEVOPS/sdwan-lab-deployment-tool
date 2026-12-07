@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from catalyst_sdwan_lab.tasks.restore import (
+    _apply_control_plane_pat,
     _controllers_have_device_template,
     _find_backup_root,
     _find_primary_manager_id,
@@ -75,6 +76,64 @@ class TestFindPrimaryManagerId:
             links=[{"n1": "n5", "n2": "n0", "i1": "i0", "i2": "i0"}],
         )
         assert _find_primary_manager_id(topology) is None
+
+    def test_manager_behind_nat_switch_is_primary(self) -> None:
+        topology = self._topology(
+            nodes=[
+                {"id": "n0", "node_definition": "cat-sdwan-manager", "label": "Manager01"},
+                {"id": "n9", "node_definition": "unmanaged_switch", "label": "Mgmt"},
+                {"id": "n5", "node_definition": "external_connector", "label": "External"},
+            ],
+            links=[
+                {"n1": "n5", "n2": "n9", "i1": "i0", "i2": "i0"},
+                {"n1": "n0", "n2": "n9", "i1": "i0", "i2": "i1"},
+            ],
+        )
+        assert _find_primary_manager_id(topology) == "n0"
+
+    def test_jump_on_nat_switch_gets_ssh_and_vnc_pats(self) -> None:
+        topology = self._topology(
+            nodes=[
+                {"id": "n0", "node_definition": "cat-sdwan-manager", "label": "Manager01", "tags": []},
+                {"id": "n1", "node_definition": "cat-sdwan-controller", "label": "Controller01", "tags": []},
+                {"id": "n2", "node_definition": "cat-sdwan-validator", "label": "Validator01", "tags": []},
+                {"id": "n10", "node_definition": "desktop", "label": "Jump", "tags": []},
+                {"id": "n9", "node_definition": "unmanaged_switch", "label": "Mgmt"},
+                {"id": "n5", "node_definition": "external_connector", "label": "External"},
+            ],
+            links=[
+                {"n1": "n5", "n2": "n9", "i1": "i0", "i2": "i0"},
+                {"n1": "n0", "n2": "n9", "i1": "i0", "i2": "i1"},
+                {"n1": "n2", "n2": "n9", "i1": "i0", "i2": "i2"},
+                {"n1": "n1", "n2": "n9", "i1": "i0", "i2": "i3"},
+                {"n1": "n10", "n2": "n9", "i1": "i0", "i2": "i4"},
+            ],
+        )
+        _apply_control_plane_pat(topology, 3900, "n0")
+        by_label = {node["label"]: node for node in topology["nodes"]}
+        assert by_label["Jump"]["tags"] == ["pat:3903:22", "pat:3904:5900"]
+        assert by_label["Manager01"]["tags"] == ["pat:3900:443", "pat:3905:22"]
+        assert by_label["Validator01"]["tags"] == ["pat:3901:22"]
+        assert by_label["Controller01"]["tags"] == ["pat:3902:22"]
+
+    def test_added_manager_on_nat_switch_gets_https_pat(self) -> None:
+        topology = self._topology(
+            nodes=[
+                {"id": "n0", "node_definition": "cat-sdwan-manager", "label": "Manager01", "tags": []},
+                {"id": "n11", "node_definition": "cat-sdwan-manager", "label": "Manager02", "tags": []},
+                {"id": "n9", "node_definition": "unmanaged_switch", "label": "Mgmt"},
+                {"id": "n5", "node_definition": "external_connector", "label": "External"},
+            ],
+            links=[
+                {"n1": "n5", "n2": "n9", "i1": "i0", "i2": "i0"},
+                {"n1": "n0", "n2": "n9", "i1": "i0", "i2": "i1"},
+                {"n1": "n11", "n2": "n9", "i1": "i0", "i2": "i5"},
+            ],
+        )
+        _apply_control_plane_pat(topology, 3900, "n0")
+        by_label = {node["label"]: node for node in topology["nodes"]}
+        assert by_label["Manager01"]["tags"] == ["pat:3900:443", "pat:3905:22"]
+        assert by_label["Manager02"]["tags"] == ["pat:3906:443"]
 
 
 class TestFindBackupRoot:
