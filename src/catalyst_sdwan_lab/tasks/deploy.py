@@ -4,6 +4,7 @@ import logging
 import platform
 import re
 import subprocess
+import time
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,11 @@ from virl2_client import ClientLibrary
 
 from catalyst_sdwan_lab.manager_client import ManagerAPIError, ManagerClient
 
+from .staging import (
+    format_elapsed,
+    prepare_staged_lab,
+    require_staging_cml,
+)
 from .utils import (
     CML_DEPLOY_TEMPLATES_DIR,
     CONTROLLER_PAT_OFFSET,
@@ -39,6 +45,7 @@ from .utils import (
     resolve_image,
     sha512_crypt,
     task_progress,
+    manager_connection_lost,
     trigger_rediscovery,
     wait_for_manager,
 )
@@ -88,6 +95,7 @@ def run(
     print_lab_url: bool = False,
     open_lab: bool = False,
     share_nat: bool = False,
+    staging: bool = False,
 ) -> None:
     if manager_password == "admin":
         log.error("Cannot use default credentials. Update Manager password and try again.")
@@ -119,6 +127,10 @@ def run(
 
     with task_progress(console) as update:
         cml = connect_cml(cml_host, cml_user, cml_password)
+        if staging and retry:
+            log.info("Staging is not repeated with --retry.")
+        elif staging:
+            require_staging_cml(cml)
 
         update("Checking SD-WAN images...")
         images = _check_images(cml, version)
@@ -157,9 +169,17 @@ def run(
                     validator_ram=validator_ram,
                     print_lab_url=print_lab_url,
                     open_lab=open_lab,
+                    staging=staging and not retry,
+                    on_status=update,
                 )
                 lab_url = _cml_lab_url(cml_host, lab.id)
 
+            if staging and not retry:
+                log.warning(
+                    "Staged startup. One start command starts every server. "
+                    "Manager login often takes 10 to 15 minutes."
+                )
+            manager_started = time.monotonic()
             update("Waiting for SD-WAN Manager...")
             client = wait_for_manager(
                 manager_ip,
@@ -169,46 +189,76 @@ def run(
                 version,
                 on_status=update,
             )
+            if staging and not retry:
+                log.info(
+                    "Manager01 login ready in %s.",
+                    format_elapsed(time.monotonic() - manager_started),
+                )
+            _present_manager(
+                f"https://{manager_ip}:{manager_port}",
+                open_lab=open_lab,
+            )
             try:
-                update("Configuring SD-WAN Manager...")
-                configure_manager(
-                    client, version, org_name, certs.chain, pki=pki,
-                    on_status=update,
-                    proxy_ip=proxy_ip, proxy_port=proxy_port, no_proxy=no_proxy,
-                )
+                for attempt in (1, 2):
+                    try:
+                        update("Configuring SD-WAN Manager...")
+                        configure_manager(
+                            client, version, org_name, certs.chain, pki=pki,
+                            on_status=update,
+                            proxy_ip=proxy_ip, proxy_port=proxy_port, no_proxy=no_proxy,
+                        )
 
-                update("Adding control components...")
-                onboard_control_components(
-                    client,
-                    certs,
-                    [("fc00:172:16::201", "vbond"), ("fc00:172:16::101", "vsmart")]
-                    if ip_type == "v6"
-                    else [("172.16.0.201", "vbond"), ("172.16.0.101", "vsmart")],
-                    on_status=update,
-                    pki=pki,
-                )
+                        update("Adding control components...")
+                        onboard_control_components(
+                            client,
+                            certs,
+                            [("fc00:172:16::201", "vbond"), ("fc00:172:16::101", "vsmart")]
+                            if ip_type == "v6"
+                            else [("172.16.0.201", "vbond"), ("172.16.0.101", "vsmart")],
+                            on_status=update,
+                            pki=pki,
+                        )
 
-                update("Uploading serial file...")
-                client.upload_serial_file(serial_file)
+                        update("Uploading serial file...")
+                        client.upload_serial_file(serial_file)
 
-                update("Importing basic configuration...")
-                _restore_basic_configuration(client, ip_type)
+                        update("Importing basic configuration...")
+                        _restore_basic_configuration(client, ip_type)
 
-                if (major, minor) >= (20, 18):
-                    update("Configuring controller network settings...")
-                    configure_controller_network_settings(client)
-                else:
-                    update("Importing controller templates...")
-                    template_id = _import_controller_templates(client, ip_type)
+                        if (major, minor) >= (20, 18):
+                            update("Configuring controller network settings...")
+                            configure_controller_network_settings(client)
+                        else:
+                            update("Importing controller templates...")
+                            template_id = _import_controller_templates(client, ip_type)
 
-                    update("Attaching controller template...")
-                    _attach_controller_template(client, ip_type, template_id)
+                            update("Attaching controller template...")
+                            _attach_controller_template(client, ip_type, template_id)
 
-                update("Triggering network rediscovery...")
-                trigger_rediscovery(client)
-            except ManagerAPIError as e:
-                log.error("%s", e)
-                raise typer.Exit(1)
+                        update("Triggering network rediscovery...")
+                        trigger_rediscovery(client)
+                        break
+                    except ManagerAPIError as e:
+                        if attempt == 2 or not manager_connection_lost(e):
+                            log.error("%s", e)
+                            raise typer.Exit(1)
+                        log.info(
+                            "Manager closed the connection. Waiting for it to return, "
+                            "then retrying setup..."
+                        )
+                        update("Waiting for SD-WAN Manager...")
+                        try:
+                            client.logout()
+                        except Exception:
+                            pass
+                        client = wait_for_manager(
+                            manager_ip,
+                            manager_port,
+                            manager_user,
+                            manager_password,
+                            version,
+                            on_status=update,
+                        )
             finally:
                 client.logout()
         finally:
@@ -389,6 +439,20 @@ def _present_lab(lab_url: str, *, print_lab_url: bool, open_lab: bool) -> None:
         _print_lab_link(lab_url)
 
 
+def _present_manager(manager_url: str, *, open_lab: bool) -> None:
+    """Open the Manager website once login succeeds. Opening it still prints the URL."""
+    if not open_lab:
+        return
+    log.info("Opening Manager page.")
+    try:
+        if not webbrowser.open(manager_url):
+            log.warning("Could not open the Manager page.")
+    except Exception as exc:
+        log.warning("Could not open the Manager page: %s", exc)
+    log.info("Manager: %s", manager_url)
+    console.print(f"Manager: {_lab_link(manager_url)}")
+
+
 def _find_lab(cml: ClientLibrary, manager_ip: str, manager_port: int) -> Any:
     needle = f"manager_external_ip = {manager_ip}:{manager_port}"
     for lab in cml.all_labs(show_all=True):
@@ -427,6 +491,8 @@ def _create_lab(
     validator_ram: int | None = None,
     print_lab_url: bool = False,
     open_lab: bool = False,
+    staging: bool = False,
+    on_status: Any = None,
 ) -> Any:
     existing = [lab.title for lab in cml.all_labs(show_all=True)]
     if lab_name in existing:
@@ -488,6 +554,8 @@ def _create_lab(
         print_lab_url=print_lab_url,
         open_lab=open_lab,
     )
+    if staging:
+        prepare_staged_lab(lab)
     log.info("Starting lab nodes...")
     lab.start()
     return lab

@@ -1,0 +1,42 @@
+platform console serial
+!
+hostname EdgeManual{{ '%02d' % n }}
+!
+username admin privilege 15 secret 9 $9$AgTQlMtscARkok$iVH3WejQXauZgaObxFgBQlLjdz9sNSeBGQE1AAw/6j2
+ip domain name sdwan.local
+crypto key generate rsa modulus 2048
+ip ssh version 2
+ip scp server enable
+{% if ip_type in ['v6', 'dual'] %}
+ipv6 unicast-routing
+{% endif %}
+{% if ip_type in ['v4', 'dual'] %}
+ip route 0.0.0.0 0.0.0.0 172.16.1.254
+{% endif %}
+{% if ip_type in ['v6', 'dual'] %}
+ipv6 route ::/0 fc00:172:16:1::254
+{% endif %}
+!
+interface GigabitEthernet1
+{% if ip_type in ['v4', 'dual'] %}
+ ip address 172.16.1.{{ n }} 255.255.255.0
+{% endif %}
+{% if ip_type in ['v6', 'dual'] %}
+ ipv6 address fc00:172:16:1::{{ n }}/64
+{% endif %}
+ no shutdown
+!
+interface GigabitEthernet2
+{% if ip_type in ['v4', 'dual'] %}
+ ip address 172.16.2.{{ n }} 255.255.255.0
+{% endif %}
+{% if ip_type in ['v6', 'dual'] %}
+ ipv6 address fc00:172:16:2::{{ n }}/64
+{% endif %}
+ no shutdown
+!
+line vty 0 4
+ login local
+ transport input ssh
+!
+end

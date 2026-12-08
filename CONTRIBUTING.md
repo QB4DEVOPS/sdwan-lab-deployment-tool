@@ -49,7 +49,7 @@ uv run pytest
 
 Integration tests run the full CLI against a live CML environment. They are excluded from the default `pytest` run and must be invoked explicitly.
 
-Set the required environment variables (the same ones used in `lab.env`, plus `SDWAN_VERSION`):
+Set the required environment variables before pytest. `csdwan` does not read an env file during these tests unless `CSDWAN_ENV_FILE` points at one. `SDWAN_VERSION` is required in addition to the usual CLI variables:
 
 ```sh
 export CML_IP='cml.example.com'
@@ -62,10 +62,10 @@ export MANAGER_PASSWORD='your-manager-password'
 export SDWAN_VERSION='20.15.1'
 ```
 
-Or simply source your existing `lab.env` and export `SDWAN_VERSION`:
+Or point at a gitignored env file and export `SDWAN_VERSION` beside it:
 
 ```sh
-source lab.env
+export CSDWAN_ENV_FILE=/secure/sdwan.env
 export SDWAN_VERSION=20.15.1
 ```
 

@@ -8,6 +8,7 @@ from virl2_client.exceptions import APIError
 from catalyst_sdwan_lab.manager_client import ManagerAPIError, ManagerClient
 from catalyst_sdwan_lab.tasks.add import (
     _CTRL_NUM_RE,
+    _EDGE_MANUAL_NUM_RE,
     _EDGE_NUM_RE,
     _SDROUTING_NUM_RE,
     _VLDTR_NUM_RE,
@@ -19,6 +20,7 @@ from catalyst_sdwan_lab.tasks.add import (
     _drop_unsupported_variables,
     _next_device_num,
     _next_system_ip_num,
+    _render_device_cloud_init,
     _wait_for_controllers_ready,
     _wait_for_csrs,
 )
@@ -165,6 +167,47 @@ class TestNextSystemIpNum:
     def test_both_edge_and_sdrouting_labels_considered(self) -> None:
         lab = _make_lab([_make_node("Edge03"), _make_node("SD-Edge05")])
         assert _next_system_ip_num(lab, []) == 6
+
+    def test_manual_router_takes_next_number(self) -> None:
+        lab = _make_lab([_make_node("EdgeManual10"), _make_node("Edge03")])
+        assert _next_system_ip_num(lab, []) == 11
+
+    def test_manual_regex_ignores_normal_edges(self) -> None:
+        lab = _make_lab([_make_node("Edge09"), _make_node("EdgeManual02")])
+        assert _next_device_num(lab, _EDGE_MANUAL_NUM_RE) == "03"
+
+
+class TestEdgeManualConfig:
+    def _render(self, ip_type: str, n: int = 1) -> str:
+        return _render_device_cloud_init(
+            "edge-manual-cloud-init.j2",
+            org_name="",
+            root_ca="",
+            ip_type=ip_type,
+            n=n,
+        )
+
+    def test_v4_has_inet_and_mpls_and_no_bootstrap(self) -> None:
+        cfg = self._render("v4")
+        assert "hostname EdgeManual01" in cfg
+        assert "ip address 172.16.1.1 255.255.255.0" in cfg
+        assert "ip address 172.16.2.1 255.255.255.0" in cfg
+        assert "ip route 0.0.0.0 0.0.0.0 172.16.1.254" in cfg
+        assert "platform console serial" in cfg
+        assert "ip scp server enable" in cfg
+        assert "transport input ssh" in cfg
+        assert "cloud-config" not in cfg
+        assert "cloud-boothook" not in cfg
+        assert "controller-mode" not in cfg
+        assert "ca-certs" not in cfg
+        assert "organization-name" not in cfg
+
+    def test_v6_uses_both_underlays(self) -> None:
+        cfg = self._render("v6", n=4)
+        assert "hostname EdgeManual04" in cfg
+        assert "ipv6 address fc00:172:16:1::4/64" in cfg
+        assert "ipv6 address fc00:172:16:2::4/64" in cfg
+        assert "172.16.1.4" not in cfg
 
 
 class TestAddSdwanNode:

@@ -19,6 +19,9 @@ annotations:
       INET: 172.16.1.0/24 | fc00:172:16:1::/64
       MPLS: 172.16.2.0/24 | fc00:172:16:2::/64
 {% endif %}
+{% if share_nat and alpine_image %}
+      Jump eth1: 172.16.1.250 on INET
+{% endif %}
     text_font: monospace
     text_italic: false
     text_size: 12
@@ -1056,11 +1059,11 @@ links:
     label: Jump-eth0<->Mgmt-port4
   - id: l12
     n1: n10
-    n2: n3
+    n2: n6
     i1: i1
-    i2: i4
+    i2: i2
     conditioning: {}
-    label: Jump-eth1<->VPN0-port4
+    label: Jump-eth1<->INET-Ethernet0/1
 {% endif %}
 {% else %}
   - id: l2
@@ -1107,7 +1110,7 @@ links:
     conditioning: {}
     label: Gateway-Ethernet0/2<->MPLS-Ethernet0/1
 lab:
-  description: This lab was deployed using SD-WAN lab automation.
+  description: '{{ title }}. This lab was deployed using SD-WAN lab automation.'
   notes: |-
     -- Do not delete this text --
     manager_external_ip = {{ manager_external_ip }}:{{ manager_port }}

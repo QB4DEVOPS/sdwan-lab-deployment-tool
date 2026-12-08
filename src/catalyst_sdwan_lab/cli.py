@@ -9,6 +9,7 @@ import typer
 from rich.logging import RichHandler
 
 from catalyst_sdwan_lab import __version__
+from catalyst_sdwan_lab.lab_env import LabEnvError, load_lab_env, load_startup_env
 from catalyst_sdwan_lab.tasks import add as _add
 from catalyst_sdwan_lab.tasks import backup as _backup
 from catalyst_sdwan_lab.tasks import delete as _delete
@@ -23,6 +24,8 @@ from catalyst_sdwan_lab.tasks.utils import (
     console,
     resolve_pat_port,
 )
+
+load_startup_env()
 
 app = typer.Typer(no_args_is_help=True)
 images_app = typer.Typer(no_args_is_help=True)
@@ -120,6 +123,15 @@ def _version_callback(value: bool) -> None:
         raise typer.Exit()
 
 
+def _env_file_callback(path: Optional[Path]) -> None:
+    if path is None:
+        return
+    try:
+        load_lab_env(path, required=True)
+    except LabEnvError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
 @app.callback()
 def _main(
     cml_host: Annotated[
@@ -132,6 +144,22 @@ def _main(
         Optional[str],
         typer.Option(
             "--password", "-p", envvar="CML_PASSWORD", help="CML password", hide_input=True
+        ),
+    ] = None,
+    env_file: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--env-file",
+            envvar="CSDWAN_ENV_FILE",
+            callback=_env_file_callback,
+            is_eager=True,
+            help=(
+                "Opt-in path to a lab.env or .env file. No file is read unless "
+                "this flag or CSDWAN_ENV_FILE is set. Existing environment variables win. "
+                "Place the flag before the command. Leave LAB_NAME and PAT_PORT off a "
+                "shared file. Pass --lab and --pat-port on each command. Two deploys "
+                "need different names and ports. Those flags win over the file"
+            ),
         ),
     ] = None,
     verbose: Annotated[
@@ -185,7 +213,8 @@ def deploy(
             help=(
                 "Starting PATty port. Manager HTTPS on this port. "
                 "With --share-nat: Validator SSH +1, Controller SSH +2, "
-                "Jump SSH +3, Jump VNC +4, Manager SSH +5"
+                "Jump SSH +3, Jump VNC +4, Manager SSH +5. "
+                "Pass it on each command. Two deploys on one CML host need different ports"
             ),
         ),
     ] = None,
@@ -212,7 +241,15 @@ def deploy(
     ] = None,
     lab_name: Annotated[
         str,
-        typer.Option("--lab", envvar="LAB_NAME", help="CML lab name", prompt="Lab name"),
+        typer.Option(
+            "--lab",
+            envvar="LAB_NAME",
+            help=(
+                "CML lab name. Pass it on each command. Leave LAB_NAME out of a "
+                "shared env file so two deploys can use different names"
+            ),
+            prompt="Lab name",
+        ),
     ] = ...,  # type: ignore[assignment]
     bridge: Annotated[
         Optional[str], typer.Option("--bridge", help="CML bridge name (direct mode)")
@@ -237,7 +274,10 @@ def deploy(
         bool,
         typer.Option(
             "--open-lab",
-            help="Open the CML lab page in the browser when the lab is created, and print the lab URL",
+            help=(
+                "Open the CML lab page when the lab is created, and open the "
+                "Manager website when Manager login succeeds"
+            ),
         ),
     ] = False,
     share_nat: Annotated[
@@ -245,8 +285,20 @@ def deploy(
         typer.Option(
             "--share-nat",
             help=(
-                "Connect Manager, Validator, Controller, and Jump to NAT through a Mgmt switch "
-                "and publish their SSH ports. Off unless set. Requires --pat-port"
+                "Connect Manager, Validator, Controller, and Jump eth0 to NAT through a Mgmt switch "
+                "and publish their ports. Jump eth1 is 172.16.1.250 on INET. "
+                "Off unless set. Requires --pat-port"
+            ),
+        ),
+    ] = False,
+    staging: Annotated[
+        bool,
+        typer.Option(
+            "--staging",
+            help=(
+                "Start the lab with CML node staging. Requires CML 2.10 or later. "
+                "One start command starts every server. Higher priority boots "
+                "first. Off unless set"
             ),
         ),
     ] = False,
@@ -359,13 +411,21 @@ def deploy(
         print_lab_url=print_lab_url,
         open_lab=open_lab,
         share_nat=share_nat,
+        staging=staging,
     )
 
 
 @app.command()
 def delete(
     lab_name: Annotated[
-        str, typer.Option("--lab", envvar="LAB_NAME", help="CML lab name")
+        str, typer.Option(
+            "--lab",
+            envvar="LAB_NAME",
+            help=(
+                "CML lab name. Pass it on each command. Leave LAB_NAME out of a "
+                "shared env file so two deploys can use different names"
+            ),
+        )
     ] = ...,  # type: ignore[assignment]
     force: Annotated[
         bool, typer.Option("--force", "-f", help="Skip confirmation prompt")
@@ -396,6 +456,8 @@ _DEVICE_TYPES: dict[str, str] = {
     "edge": "edge",
     "edges": "edge",
     "sdrouting": "sdrouting",
+    "edge-manual": "edge-manual",
+    "edge-manuals": "edge-manual",
 }
 
 
@@ -414,12 +476,22 @@ def add(
     device_type: Annotated[
         str,
         typer.Argument(
-            help="Device type: manager(s), controller(s), validator(s), edge(s), sdrouting"
+            help=(
+                "Device type: manager(s), controller(s), validator(s), edge(s), "
+                "sdrouting, edge-manual"
+            )
         ),
     ],
     version: Annotated[str, typer.Argument(help="SD-WAN software version (e.g. 20.15.1)")],
     lab_name: Annotated[
-        str, typer.Option("--lab", envvar="LAB_NAME", help="CML lab name")
+        str, typer.Option(
+            "--lab",
+            envvar="LAB_NAME",
+            help=(
+                "CML lab name. Pass it on each command. Leave LAB_NAME out of a "
+                "shared env file so two deploys can use different names"
+            ),
+        )
     ] = ...,  # type: ignore[assignment]
     manager_user: Annotated[
         str, typer.Option("--manager-user", envvar="MANAGER_USER", help="Manager username",
@@ -450,7 +522,8 @@ def add(
     device = _DEVICE_TYPES.get(device_type.lower())
     if device is None:
         log.error(
-            "Unknown device type '%s'. Valid: manager, controller, validator, edge, sdrouting.",
+            "Unknown device type '%s'. Valid: manager, controller, validator, edge, "
+            "sdrouting, edge-manual.",
                 device_type,
         )
         raise typer.Exit(1)
@@ -473,6 +546,15 @@ def add(
             version=version,
             manager_user=manager_user,
             manager_password=manager_pass,
+            count=count,
+            cpus=cpus,
+            ram=ram,
+        )
+    elif device == "edge-manual":
+        _add.run_edge_manual(
+            *_cml_credentials(),
+            lab_name=lab_name,
+            version=version,
             count=count,
             cpus=cpus,
             ram=ram,
@@ -505,7 +587,14 @@ def add(
 @app.command()
 def backup(
     lab_name: Annotated[
-        str, typer.Option("--lab", envvar="LAB_NAME", help="CML lab name")
+        str, typer.Option(
+            "--lab",
+            envvar="LAB_NAME",
+            help=(
+                "CML lab name. Pass it on each command. Leave LAB_NAME out of a "
+                "shared env file so two deploys can use different names"
+            ),
+        )
     ] = ...,  # type: ignore[assignment]
     manager_user: Annotated[
         str, typer.Option("--manager-user", envvar="MANAGER_USER", help="Manager username",
@@ -541,7 +630,14 @@ def backup(
 def restore(
     backup: Annotated[Path, typer.Argument(help="Backup zip file or directory")],
     lab_name: Annotated[
-        str, typer.Option("--lab", envvar="LAB_NAME", help="CML lab name")
+        str, typer.Option(
+            "--lab",
+            envvar="LAB_NAME",
+            help=(
+                "CML lab name. Pass it on each command. Leave LAB_NAME out of a "
+                "shared env file so two deploys can use different names"
+            ),
+        )
     ] = ...,  # type: ignore[assignment]
     manager_ip: Annotated[
         Optional[str],
@@ -563,7 +659,8 @@ def restore(
             help=(
                 "Starting PATty port. Manager HTTPS on this port. "
                 "A shared-NAT backup also republishes Validator SSH +1, "
-                "Controller SSH +2, Jump SSH +3, Jump VNC +4, and Manager SSH +5"
+                "Controller SSH +2, Jump SSH +3, Jump VNC +4, and Manager SSH +5. "
+                "Pass it on each command. Two deploys on one CML host need different ports"
             ),
         ),
     ] = None,

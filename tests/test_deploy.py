@@ -18,6 +18,7 @@ from catalyst_sdwan_lab.tasks.deploy import (
     _find_lab,
     _lab_link,
     _present_lab,
+    _present_manager,
     _import_controller_templates,
     _restore_basic_configuration,
     _template_post_body,
@@ -275,6 +276,73 @@ class TestOnboardControlComponents:
         mock_sign.assert_called_once()
         assert mock_sign.call_args.kwargs["pki"] == "cisco"
 
+    def test_manager_certificate_is_signed_after_the_others(self) -> None:
+        client = self._make_client()
+        client.get_local_system_ip.return_value = "100.0.0.1"
+        client.get_controllers.return_value = [
+            {
+                "personality": "vbond",
+                "deviceIP": "172.16.0.201",
+                "serialNumber": "No certificate installed",
+            },
+            {
+                "personality": "vmanage",
+                "deviceIP": "100.0.0.1",
+                "serialNumber": "No certificate installed",
+            },
+        ]
+        signed: list[str] = []
+        with patch(
+            "catalyst_sdwan_lab.tasks.utils.sign_device_cert",
+            side_effect=lambda _client, _certs, ip, **_kwargs: signed.append(ip),
+        ):
+            onboard_control_components(
+                client, MagicMock(), self._V4_COMPONENTS, on_status=MagicMock()
+            )
+        assert signed == ["172.16.0.201", "100.0.0.1"]
+
+    def test_manager_restart_continues_when_certificate_is_installed(self) -> None:
+        client = self._make_client()
+        client.get_local_system_ip.return_value = "100.0.0.1"
+        client.get_controllers.side_effect = [
+            [
+                {
+                    "personality": "vmanage",
+                    "deviceIP": "100.0.0.1",
+                    "serialNumber": "No certificate installed",
+                }
+            ],
+            [{"deviceIP": "100.0.0.1", "serialNumber": "21FE3049"}],
+        ]
+        reset = ManagerAPIError(
+            "Certificate signing failed for 100.0.0.1: Connection aborted"
+        )
+        reset.__cause__ = ConnectionResetError(
+            10054, "An existing connection was forcibly closed by the remote host"
+        )
+
+        def sign(_client: object, _certs: object, ip: str, **_kwargs: object) -> None:
+            if ip == "100.0.0.1":
+                raise reset
+
+        with patch("catalyst_sdwan_lab.tasks.utils.sign_device_cert", side_effect=sign):
+            onboard_control_components(
+                client, MagicMock(), self._V4_COMPONENTS, on_status=MagicMock()
+            )
+        client.reconnect.assert_called_once()
+
+    def test_other_signing_errors_still_fail(self) -> None:
+        client = self._make_client(pending_ips=["172.16.0.101"])
+        with patch(
+            "catalyst_sdwan_lab.tasks.utils.sign_device_cert",
+            side_effect=ManagerAPIError("Task completed with failures"),
+        ):
+            with pytest.raises(ManagerAPIError, match="Task completed with failures"):
+                onboard_control_components(
+                    client, MagicMock(), self._V4_COMPONENTS, on_status=MagicMock()
+                )
+        client.reconnect.assert_not_called()
+
 
 class TestRestoreBasicConfiguration:
     def test_skips_if_both_groups_present(self) -> None:
@@ -503,6 +571,24 @@ class TestCmlLabUrl:
         assert opened == ["https://cml.example.com/lab/abc"]
         assert printed == ["https://cml.example.com/lab/abc"]
 
+    def test_open_lab_opens_the_manager_after_login(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        opened: list[str] = []
+        monkeypatch.setattr(
+            "catalyst_sdwan_lab.tasks.deploy.webbrowser.open",
+            lambda url: opened.append(url) or True,
+        )
+        _present_manager("https://cml.example.com:4000", open_lab=True)
+        assert opened == ["https://cml.example.com:4000"]
+
+    def test_manager_stays_closed_without_open_lab(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        opened: list[str] = []
+        monkeypatch.setattr(
+            "catalyst_sdwan_lab.tasks.deploy.webbrowser.open",
+            lambda url: opened.append(url) or True,
+        )
+        _present_manager("https://cml.example.com:4000", open_lab=False)
+        assert opened == []
+
 
 class TestFindLab:
     def test_finds_matching_lab(self) -> None:
@@ -674,8 +760,8 @@ class TestBaseTopologyResources:
         assert jump["node_definition"] == "desktop"
         assert jump["tags"] == ["pat:2933:22", "pat:2934:5900"]
         assert ("n10", "i0", "n9", "i4") in links
-        assert ("n10", "i1", "n3", "i4") in links
-        assert "172.16.0.10" in jump["configuration"]
+        assert ("n10", "i1", "n6", "i2") in links
+        assert "172.16.1.250" in jump["configuration"]
         assert "startxfce4" in jump["configuration"]
         assert "sshd" in jump["configuration"]
         assert "x11vnc" in jump["configuration"]

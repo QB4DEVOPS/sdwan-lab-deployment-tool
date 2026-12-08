@@ -83,29 +83,34 @@ csdwan [OPTIONS] COMMAND [ARGS]...
 | `--cml, -c` | `CML_IP` | CML hostname or IP |
 | `--user, -u` | `CML_USER` | CML username |
 | `--password, -p` | `CML_PASSWORD` | CML password |
+| `--env-file` | `CSDWAN_ENV_FILE` | Opt-in path to a `lab.env` or `.env` file. No file is read unless this flag or `CSDWAN_ENV_FILE` is set. Existing environment variables win. Place the flag before the command. Leave `LAB_NAME` and `PAT_PORT` off a shared file. Pass `--lab` and `--pat-port` on each command. Two deploys need different names and ports. Those flags win over the file |
 | `--verbose, -v` | | Show INFO-level output |
 | `--debug` | | Show DEBUG-level output including HTTP requests |
 | `--version` | | Show version and exit |
 
 ### Environment Variables
 
-All credentials and lab settings can be provided via environment variables. The easiest approach is a shell file you source before running any task:
+All credentials and lab settings can be provided via environment variables. `csdwan` reads those variables directly.
+
+`--env-file` is an opt-in path to a `lab.env` or `.env` file. No file is read unless this flag or `CSDWAN_ENV_FILE` is set. Existing environment variables win. Place the flag before the command. Both file names are gitignored. Values are not printed. If the path you point at does not exist, `csdwan` exits.
+
+Leave `LAB_NAME` and `PAT_PORT` off a shared file. Pass `--lab` and `--pat-port` on each command. Two deploys need different names and ports. Those flags win over the file. One CML host cannot publish the same external port twice.
 
 ```sh
-# lab.env
+csdwan --env-file /secure/sdwan.env deploy 20.15.1 --lab lab-a --pat-port 4000
+csdwan --env-file /secure/sdwan.env deploy 20.15.1 --lab lab-b --pat-port 4100
+```
+
+```sh
+# /secure/sdwan.env
 export CML_IP='cml.example.com'
 export CML_USER='admin'
 export CML_PASSWORD='your-password'
-export MANAGER_PORT=2000          # PATty mode; omit for direct IP mode
 export MANAGER_USER='sdwan'
 export MANAGER_PASSWORD='your-manager-password'
-export LAB_NAME='sdwan-lab'
 ```
 
-```sh
-source lab.env
-csdwan deploy 20.15.1
-```
+`csdwan-mcp` follows the same rule. It reads `CSDWAN_ENV_FILE` and does not take `--env-file`.
 
 Available environment variables:
 
@@ -114,10 +119,10 @@ Available environment variables:
 | `CML_IP` | All commands |
 | `CML_USER` | All commands |
 | `CML_PASSWORD` | All commands |
-| `LAB_NAME` | `deploy`, `add`, `backup`, `restore`, `delete` |
+| `LAB_NAME` | `deploy`, `add`, `backup`, `restore`, `delete`. Pass `--lab` per command. Leave it out of a shared env file |
 | `MANAGER_IP` | `deploy`, `restore` (direct mode) |
 | `MANAGER_PORT` | `deploy`, `restore` (PATty mode; same starting port as `PAT_PORT`) |
-| `PAT_PORT` | `deploy`, `restore` (PATty mode) |
+| `PAT_PORT` | `deploy`, `restore` (PATty mode). Pass `--pat-port` per command. Two deploys on one CML host need different ports |
 | `MANAGER_MASK` | `deploy`, `restore` (direct mode) |
 | `MANAGER_GATEWAY` | `deploy`, `restore` (direct mode) |
 | `MANAGER_USER` | `deploy`, `add`, `backup`, `restore` |
@@ -125,6 +130,7 @@ Available environment variables:
 | `PROXY_IP` | `deploy`, `restore` |
 | `PROXY_PORT` | `deploy`, `restore` |
 | `NO_PROXY` | `deploy`, `restore` |
+| `CSDWAN_ENV_FILE` | All commands, including `csdwan-mcp`. Opt-in path to an env file. Unset means no file is read |
 
 ---
 
@@ -197,18 +203,19 @@ csdwan deploy [OPTIONS] <version>
 | `--manager-ip` | `MANAGER_IP` | Manager IP address (direct mode) |
 | `--manager-mask` | `MANAGER_MASK` | Subnet mask, e.g. `/24` (direct mode) |
 | `--manager-gateway` | `MANAGER_GATEWAY` | Default gateway (direct mode) |
-| `--pat-port` | `PAT_PORT` | Starting PATty port. Publishes Manager HTTPS on this port. External connects directly to the Manager |
-| `--share-nat` | | Requires `--pat-port`. Adds a Mgmt switch and publishes Validator SSH +1, Controller SSH +2, Jump SSH +3, Jump VNC +4, and Manager SSH +5. Off unless set |
+| `--pat-port` | `PAT_PORT` | Starting PATty port. Publishes Manager HTTPS on this port. External connects directly to the Manager. Pass it on each command. Two deploys on one CML host need different ports |
+| `--share-nat` | | Requires `--pat-port`. Connects Manager, Validator, Controller, and Jump eth0 to NAT through a Mgmt switch and publishes their ports. Jump eth1 is 172.16.1.250 on INET. Off unless set |
 | `--manager-port` | `MANAGER_PORT` | Same starting port as `--pat-port` |
 | `--manager-user` | `MANAGER_USER` | Manager username (default: `admin`) |
 | `--manager-pass` | `MANAGER_PASSWORD` | Manager password |
-| `--lab` | `LAB_NAME` | CML lab name |
+| `--lab` | `LAB_NAME` | CML lab name. Pass it on each command. Leave `LAB_NAME` out of a shared env file so two deploys can use different names |
 | `--ip-type` | | Overlay IP type: `v4` (default), `v6`, or `dual` |
 | `--bridge` | | Custom CML bridge for Manager (default: System Bridge) |
 | `--dns` | | DNS server for lab nodes |
 | `--retry` | | Resume Manager onboarding without recreating the lab |
 | `--print-lab-url` | | Print the CML lab page when the lab is created and again when deploy finishes. Off unless this flag is set |
-| `--open-lab` | | Open the CML lab page in the browser when the lab is created, and print the lab URL. Off unless this flag is set |
+| `--open-lab` | | Open the CML lab page when the lab is created, and open the Manager website when Manager login succeeds. Both URLs are printed. Off unless this flag is set |
+| `--staging` | | Start the lab with CML node staging. Requires CML 2.10 or later. One start command starts every server. Higher priority boots first. Off unless set |
 | `--serial-file` | | Custom `.viptela` serial file |
 | `--pki` | | Certificate signing mode: `enterprise` (default) or `cisco` (requires 20.18.2+) |
 | `--proxy-ip` | `PROXY_IP` | HTTP proxy hostname or IP for Manager's outbound connections |
@@ -254,9 +261,11 @@ Manager HTTPS is on 2930. `--manager-port` sets the same starting port.
 csdwan deploy 20.15.1 --pat-port 2930 --lab my-lab --share-nat
 ```
 
+Jump has two cables. `eth0` is on the Mgmt switch. `eth1` is `172.16.1.250` on the INET switch.
+
 **Lab page:**
 
-`--open-lab` opens the CML lab page in your browser as soon as the lab exists, and prints that page. `--print-lab-url` prints the page without opening the browser, once when the lab exists and again when deploy finishes. Without either flag, deploy does neither.
+`--open-lab` opens the CML lab page in your browser as soon as the lab exists, and prints that page. When the Manager login succeeds, it opens the Manager website and prints that URL too. `--print-lab-url` prints the lab page without opening the browser, once when the lab exists and again when deploy finishes. It does not open the Manager. Without either flag, deploy does neither.
 
 ```sh
 csdwan deploy 20.15.1 --pat-port 2930 --lab my-lab --open-lab
@@ -272,7 +281,7 @@ csdwan deploy 20.15.1 --manager-port 2000 --lab my-lab \
   --controller-ram 4096
 ```
 
-The values can also be set once in `lab.env` via their env vars. Overrides only apply when the lab is created, so they are ignored with `--retry`.
+The same values can be set with their environment variables, or in a file you pass with `--env-file`. Overrides only apply when the lab is created, so they are ignored with `--retry`.
 
 ---
 
@@ -289,14 +298,14 @@ csdwan add [OPTIONS] <count> <device-type> <version>
 | Argument | Description |
 |---|---|
 | `count` | Number of devices to add |
-| `device-type` | `manager(s)`, `controller(s)`, `validator(s)`, `edge(s)`, `sdrouting` |
+| `device-type` | `manager(s)`, `controller(s)`, `validator(s)`, `edge(s)`, `sdrouting`, `edge-manual` |
 | `version` | SD-WAN software version |
 
 **Options:**
 
 | Option | Env var | Description |
 |---|---|---|
-| `--lab` | `LAB_NAME` | CML lab name |
+| `--lab` | `LAB_NAME` | CML lab name. Pass it on each command. Leave `LAB_NAME` out of a shared env file so two deploys can use different names |
 | `--manager-user` | `MANAGER_USER` | Manager username (default: `admin`) |
 | `--manager-pass` | `MANAGER_PASSWORD` | Manager password |
 | `--persona` | | Manager cluster persona: `compute-and-data` (default), `compute`, `data` — only for `manager(s)` |
@@ -312,6 +321,7 @@ csdwan add 1 validator 20.15.1
 csdwan add 2 controllers 20.15.1
 csdwan add 3 edges 20.15.1
 csdwan add 2 sdrouting 17.15.1
+csdwan add 3 edge-manual 17.18.02 --lab test-man-cut
 ```
 
 Adding managers deploys additional Manager nodes, sets up the cluster interface, enrolls them into the existing Manager cluster, and signs their certificates. The cluster switch is created automatically in the CML topology.
@@ -319,6 +329,83 @@ Adding managers deploys additional Manager nodes, sets up the cluster interface,
 **PATty ports for added servers:**
 
 On a lab deployed with `--share-nat`, each added Manager, Validator, or Controller is cabled to the Mgmt switch and given the next free PAT. The external port is one higher than the highest `pat:` tag already in the lab. An added Manager takes that port for HTTPS and the next one for SSH, so its website is published. A Validator or Controller takes the next port for SSH. With `--pat-port 3900 --share-nat`, the original nodes use 3900–3905. After those and any later servers, the next Manager might be HTTPS on 3909 and SSH on 3910. The add command prints the ports, for example `HTTPS Manager03 port 3909 SSH Manager03 port 3910`. Edges and SD-Routing nodes are not given a PAT. A lab deployed with only `--pat-port`, or in direct mode, has no Mgmt switch, so `add` leaves the new nodes without a PAT.
+
+### Manual cutover
+
+`edge-manual` is a regular Catalyst 8000v (`cat8000v`). CML stores its day-0 config as `iosxe_config.txt`. That file is the IOS config: hostname, INET and MPLS addresses, a default route, and SSH. It does not call the Manager. The router comes up in autonomous mode. `edge` and `sdrouting` use the SD-WAN node, and CML stores their day-0 config as `ciscosdwan_cloud_init.cfg`.
+
+Cutover is a later step, after the router is passing traffic. The router login is `admin` / `admin`. Jump is `cisco` / `cisco`.
+
+From the CML console, before any Manager work, confirm the autonomous router can reach the gateway and an existing edge:
+
+```text
+ping 172.16.1.254
+ping 172.16.2.254
+ping 172.16.1.1
+ping 172.16.2.1 source 172.16.2.{n}
+```
+
+`172.16.1.254` and `172.16.2.254` are the gateway. `172.16.1.1` and `172.16.2.1` are Edge01, and the source on the last ping is this router's MPLS address. `!!!!!` (5/5) passes. A first echo lost while ARP resolves, `.!!!!` (4/5), passes too. On EdgeManual04 those four pings passed. The Smart License hostname failure and the insecure-config notices on this autonomous boot are separate from the ping test.
+
+The Manager prepares a free controller-mode C8000V chassis. Ten chassis in the serial file are SD-Routing (`device_mode` `AUTONOMOUS`, device model `vedge-C8000V-SD-ROUTING`). The other twenty are the controller-mode pool (`vedge-C8000V`), shared with normal edges. Skip the SD-Routing rows. Attach the next free controller-mode chassis to `edge_basic`. The deploy page draws three bars, top to bottom.
+
+`edge_basic_system` (system), then `edge_basic_aaa` (aaa) inside that same bar:
+
+1. System IP `10.0.0.{n}`
+2. Host Name `EdgeManual{n}`
+3. Site Id `{n}`
+4. Dual Stack IPv6 Default `False` (`ipv6_strict_control`). Leave it on False.
+5. `aaa_password` `admin`
+
+The system bar shows one optional field (`pseudo_commit_timer`). Leave it unset.
+
+`edge_basic_wan` (transport). MPLS is above INET:
+
+6. `vpn0_gi2_mpls_ip` `172.16.2.{n}`
+7. `vpn0_gi2_mpls_mask` `255.255.255.0`
+8. `vpn0_gi1_inet_ip` `172.16.1.{n}`
+9. `vpn0_gi1_inet_mask` `255.255.255.0`
+
+`edge_basic_lan` (service):
+
+10. `vpn1_gi3_lan_ip` `192.168.{n}.1`
+11. `vpn1_gi3_lan_mask` `255.255.255.0`
+12. `vpn1_gi3_dhcp_network` `192.168.{n}.0`
+13. `vpn1_gi3_dhcp_address_exclude` `192.168.{n}.1`
+14. `vpn1_gi3_dhcp_default_gateway` `192.168.{n}.1`
+
+Leave devices that are already associated checked. Deploy the group. The push can fail because the router is still autonomous. The values stay saved.
+
+Generate the bootstrap from that chassis: **Configuration > Devices > WAN Edge list**, **Generate Bootstrap Configuration**, **Cloud-Init**, with **Include Default Root Certificate** off. The file is a two-part MIME document. The cloud-config part carries the UUID, the one-time token, `validator.sdwan.local`, and the organization. The cloud-boothook part carries the `edge_basic` config. That is the same shape as the file CML stores for a normal edge as `ciscosdwan_cloud_init.cfg`.
+
+On this virtual C8000v, save that same file as `bootflash:ciscosdwan_cloud_init.cfg` before `controller-mode enable`. Copy it from the PC to Jump with `scp -P <jump-ssh-port>`. Jump SSH is the deploy `--pat-port` plus 3, so this lab is:
+
+```sh
+ssh -p 4103 cisco@cml.example.com
+scp -O "C8K-27148AFE-7160-69D3-ACC5-F77560530D63.cfg" admin@172.16.1.3:ciscosdwan_cloud_init.cfg
+ssh admin@172.16.1.3
+```
+
+The Jump password is `cisco`. The router password is `admin`. The `scp -O` command saves the file as `ciscosdwan_cloud_init.cfg` on the router at `172.16.1.{n}`. The router closes a copy that does not use `-O`. From the router shell, confirm both the name and the size with `dir bootflash:ciscosdwan_cloud_init.cfg`. `controller-mode enable` erases the saved config and reloads. Stay on the CML console. At GRUB, boot **C8000V - packages.conf**, not the golden image. The reload reads `bootflash:ciscosdwan_cloud_init.cfg`.
+
+The first controller-mode boot takes about 10 minutes. On EdgeManual02 it was 537 seconds. `Failed to initialize nvram`, a `.sdwaninstallerfs` decrypt failure and reformat, and `ncsshd` returning 255 are normal on that first boot. An early `show sdwan control local-properties` can still show hostname `Router`, system IP `0.0.0.0`, site 0, and certificate status Not-Installed. The ready line is `%SDWAN_BOOTSTRAP-5-SYSTEM_READY: R0/0: vip-confd-startup: All daemons up`. `show logging | include UP` misses it, because the words are `All daemons up`. Use `show logging | include SDWAN_BOOTSTRAP-5-SYSTEM_READY`. After that line, run the checks. Control connections and BFD can take another few minutes.
+
+`bootflash:ciscosdwan.cfg` by itself left this router with a generated chassis, an empty organization, site 0, and system IP `0.0.0.0`. The INET address was erased with the autonomous config. A later reload does not read the bootstrap again. `controller-mode disable`, then `controller-mode enable` with `ciscosdwan_cloud_init.cfg` already on bootflash, is the sequence that onboarded EdgeManual02. License status Unlicensed matches a normal edge in this lab and does not block the control connections.
+
+The onboarded router shows the chassis selected in the Manager, system IP `10.0.0.{n}`, site `{n}`, organization `cml-sdwan-lab-tool`, and certificate status Installed. `show sdwan control connections` shows the Validator and the Controller up on `biz-internet` and `mpls`. The Manager site tile for the Controller is site 100. The edge site is the site in `show sdwan control local-properties`.
+
+INET has 32 ports. The gateway uses one, and Jump uses one when the lab is deployed with `--share-nat`, so 30 routers fit on that switch. This serial file allows 20 manual edges. Those 20 chassis are shared with normal edges. The other 10 are SD-Routing. A CML server has to have the CPU and RAM to boot them. A smaller server cannot run the full set.
+
+The test lab is `test-manual-cutover`. That string is the lab name and the start of the lab description. Deploy it with `--share-nat` so the Jump desktop exists. `test-no-staging` is a different lab.
+
+This cutover was tested on CML `2.10.1+build.21`. The Manager image was `20.18.2.1`. The WAN edge was a virtual C8000v running IOS XE `17.18.2`, image `cat8000v-17-18-02`, booted from `bootflash:packages.conf`. `show version` reported `Router operating mode: Controller-Managed` and `Last reload reason: Enabling controller-mode`. The tool still accepts CML 2.9. Staging is the feature that requires 2.10.
+
+```sh
+csdwan deploy 20.18.2.1 --pat-port 4100 --lab test-manual-cutover --share-nat
+csdwan add 1 edge-manual 17.18.02 --lab test-manual-cutover
+```
+
+Jump is on the Mgmt switch with the Manager and on INET at `172.16.1.250` with the router, so that file can go from the Manager to Jump and then onto the router. The router has no published port.
 
 ---
 
@@ -339,7 +426,7 @@ csdwan backup [OPTIONS]
 
 | Option | Env var | Description |
 |---|---|---|
-| `--lab` | `LAB_NAME` | CML lab name |
+| `--lab` | `LAB_NAME` | CML lab name. Pass it on each command. Leave `LAB_NAME` out of a shared env file so two deploys can use different names |
 | `--manager-user` | `MANAGER_USER` | Manager username (default: `admin`) |
 | `--manager-pass` | `MANAGER_PASSWORD` | Manager password |
 | `--output, -o` | | Output path (default: `<lab>-<YYYYMMDD>.zip`) |
@@ -375,9 +462,9 @@ csdwan restore [OPTIONS] <backup>
 
 | Option | Env var | Description |
 |---|---|---|
-| `--lab` | `LAB_NAME` | CML lab name |
+| `--lab` | `LAB_NAME` | CML lab name. Pass it on each command. Leave `LAB_NAME` out of a shared env file so two deploys can use different names |
 | `--manager-ip` | `MANAGER_IP` | Manager IP address (direct mode) |
-| `--pat-port` | `PAT_PORT` | Starting PATty port. Manager HTTPS uses this port. If the backup already has the shared NAT switch, Validator SSH is +1, Controller SSH +2, Jump SSH +3, Jump VNC +4, and Manager SSH +5. Each extra Manager on that switch gets the next free HTTPS port |
+| `--pat-port` | `PAT_PORT` | Starting PATty port. Manager HTTPS uses this port. If the backup already has the shared NAT switch, Validator SSH is +1, Controller SSH +2, Jump SSH +3, Jump VNC +4, and Manager SSH +5. Each extra Manager on that switch gets the next free HTTPS port. Pass it on each command. Two deploys on one CML host need different ports |
 | `--manager-port` | `MANAGER_PORT` | Same starting port as `--pat-port` |
 | `--manager-mask` | `MANAGER_MASK` | Manager subnet mask (direct mode) |
 | `--manager-gateway` | `MANAGER_GATEWAY` | Manager default gateway (direct mode) |
@@ -449,7 +536,7 @@ csdwan delete [OPTIONS]
 
 | Option | Env var | Description |
 |---|---|---|
-| `--lab` | `LAB_NAME` | CML lab name |
+| `--lab` | `LAB_NAME` | CML lab name. Pass it on each command. Leave `LAB_NAME` out of a shared env file so two deploys can use different names |
 | `--force, -f` | | Skip confirmation prompt |
 
 ---
@@ -491,7 +578,7 @@ pip install "catalyst-sdwan-lab[mcp]"
 csdwan-mcp
 ```
 
-The server reads credentials from the same environment variables as the CLI (`CML_IP`, `CML_USER`, `CML_PASSWORD`, `LAB_NAME`, `MANAGER_USER`, `MANAGER_PASSWORD`).
+The server reads credentials from the same environment variables as the CLI (`CML_IP`, `CML_USER`, `CML_PASSWORD`, `LAB_NAME`, `MANAGER_USER`, `MANAGER_PASSWORD`). It does not read a file unless `CSDWAN_ENV_FILE` points at one.
 
 ### Configuring VS Code Copilot
 

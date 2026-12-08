@@ -41,6 +41,13 @@ class ManagerClient:
             raise ManagerAPIError("Failed to obtain XSRF token")
         self._session.headers["x-xsrf-token"] = token.text
 
+    def reconnect(self) -> None:
+        """Drop the dead session and log in again after the Manager restarts."""
+        self._session.close()
+        self._session = requests.Session()
+        self._session.verify = False
+        self.login()
+
     def get_organization(self) -> str | None:
         data = self._get("/dataservice/settings/configuration/organization").get("data", [])
         return data[0].get("org") if data else None

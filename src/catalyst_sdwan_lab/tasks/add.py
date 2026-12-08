@@ -61,6 +61,7 @@ _CLOUD_INIT_ENV = Environment(
 _CTRL_NUM_RE = re.compile(r"^Controller(\d+)$")
 _VLDTR_NUM_RE = re.compile(r"^Validator(\d+)$")
 _EDGE_NUM_RE = re.compile(r"^Edge(\d+)$")
+_EDGE_MANUAL_NUM_RE = re.compile(r"^EdgeManual(\d+)$")
 _SDROUTING_NUM_RE = re.compile(r"^SD-Edge(\d+)$")
 _IP_HOST_RE = re.compile(r"^ip host vrf (\S+) validator\.sdwan\.local (.+)$")
 _PAT_EXT_RE = re.compile(r"^pat:(\d+):\d+$")
@@ -455,6 +456,50 @@ def run_sdrouting(
     console.print(f"[green]Added.[/green] {label} added to lab '{escape(lab_name)}'.")
 
 
+def run_edge_manual(
+    cml_host: str,
+    cml_user: str,
+    cml_password: str,
+    lab_name: str,
+    version: str,
+    count: int,
+    cpus: int | None = None,
+    ram: int | None = None,
+) -> None:
+    with task_progress(console) as update:
+        cml = connect_cml(cml_host, cml_user, cml_password)
+        update("Checking lab and images...")
+        lab, _, _ = find_lab(cml, lab_name)
+        ip_type = detect_ip_type(lab)
+        image_id = resolve_image(cml, "cat8000v", version)
+
+        start = _next_system_ip_num(lab, [])
+        nums = [start + i for i in range(count)]
+        nodes: list[Node] = []
+        for i, n in enumerate(nums, 1):
+            label = f"EdgeManual{n:02d}"
+            update(f"Adding {label} to CML ({i}/{count})...")
+            config = _render_device_cloud_init(
+                "edge-manual-cloud-init.j2",
+                org_name="",
+                root_ca="",
+                ip_type=ip_type,
+                n=n,
+            )
+            node = _add_wan_edge_node(
+                lab, label, image_id, config, True, cpus, ram, node_definition="cat8000v",
+            )
+            node.start()
+            nodes.append(node)
+
+        for node in nodes:
+            update("Waiting for routers to boot...")
+            node.wait_until_converged()
+
+    added = f"EdgeManual{nums[0]:02d}" if count == 1 else f"{count} manual edges"
+    console.print(f"[green]Added.[/green] {added} added to lab '{escape(lab_name)}'.")
+
+
 def _next_device_num(lab: Lab, num_re: re.Pattern[str]) -> str:
     nums = [int(m.group(1)) for node in lab.nodes() if (m := num_re.match(node.label))]
     return f"{(max(nums) + 1) if nums else 1:02d}"
@@ -473,7 +518,11 @@ def _next_system_ip_num(lab: Lab, vedges: list[dict[str, Any]]) -> int:
         (
             int(m.group(1))
             for n in lab.nodes()
-            if (m := _EDGE_NUM_RE.match(n.label) or _SDROUTING_NUM_RE.match(n.label))
+            if (
+                m := _EDGE_NUM_RE.match(n.label)
+                or _EDGE_MANUAL_NUM_RE.match(n.label)
+                or _SDROUTING_NUM_RE.match(n.label)
+            )
         ),
         default=0,
     )
@@ -534,11 +583,12 @@ def _add_wan_edge_node(
     connect_mpls: bool,
     cpus: int | None = None,
     ram: int | None = None,
+    node_definition: str = "cat-sdwan-edge",
 ) -> Node:
     x = max((n.x for n in lab.nodes() if n.y == 400), default=-400) + 120
     node = lab.create_node(
         label=label,
-        node_definition="cat-sdwan-edge",
+        node_definition=node_definition,
         image_definition=image_id,
         configuration=configuration,
         x=x,

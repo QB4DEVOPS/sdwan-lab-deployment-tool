@@ -15,6 +15,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from catalyst_sdwan_lab import __version__
+from catalyst_sdwan_lab.lab_env import load_startup_env
 from catalyst_sdwan_lab.tasks import add as _add
 from catalyst_sdwan_lab.tasks import backup as _backup
 from catalyst_sdwan_lab.tasks import delete as _delete
@@ -28,6 +29,7 @@ from catalyst_sdwan_lab.tasks.utils import DEFAULT_SERIAL_FILE, PatPortError, re
 from ._mcp_adapter import capture_task_async, poll_job, start_job
 
 log = logging.getLogger(__name__)
+load_startup_env()
 
 mcp = MCPServer(
     "catalyst-sdwan-lab",
@@ -163,9 +165,9 @@ async def deploy(
 
     Connectivity modes:
     - PATty mode: provide pat_port (or manager_port). Manager HTTPS uses that port.
-      share_nat also connects Validator, Controller, and Jump through a Mgmt switch
+      share_nat also connects Validator, Controller, and Jump eth0 through a Mgmt switch
       and publishes Validator SSH +1, Controller SSH +2, Jump SSH +3, Jump VNC +4,
-      and Manager SSH +5.
+      and Manager SSH +5. Jump eth1 is 172.16.1.250 on INET.
     - Direct mode: provide manager_ip, manager_mask, and manager_gateway
 
     Args:
@@ -186,8 +188,9 @@ async def deploy(
         retry: Resume Manager onboarding without recreating the lab
         print_lab_url: Print the CML lab page when the lab is created and again
             when deploy finishes. Off unless set.
-        open_lab: Open the CML lab page in the browser when the lab is created
-            and print the lab URL. Off unless set.
+        open_lab: Open the CML lab page when the lab is created, and open the
+            Manager website when Manager login succeeds. Both URLs are printed.
+            Off unless set.
         serial_file: Path to custom .viptela serial file
         pki: Certificate signing mode: "enterprise" or "cisco"
         proxy_ip: HTTP proxy hostname or IP
@@ -284,7 +287,7 @@ async def add_devices(
 
     Args:
         count: Number of devices to add (minimum 1)
-        device_type: One of "manager", "controller", "validator", "edge", "sdrouting"
+        device_type: One of "manager", "controller", "validator", "edge", "sdrouting", "edge-manual"
         version: SD-WAN software version (e.g. "20.15.1")
         lab_name: Name of the existing CML lab
         manager_password: SD-WAN Manager password
@@ -299,7 +302,7 @@ async def add_devices(
     """
     host, user, password = _cml_creds(cml_host, cml_user, cml_password)
 
-    valid_types = {"manager", "controller", "validator", "edge", "sdrouting"}
+    valid_types = {"manager", "controller", "validator", "edge", "sdrouting", "edge-manual"}
     device = device_type.lower().rstrip("s")  # allow plurals
     if device not in valid_types:
         valid = ", ".join(sorted(valid_types))
@@ -349,6 +352,17 @@ async def add_devices(
             version=version,
             manager_user=manager_user,
             manager_password=manager_password,
+            count=count,
+            cpus=cpus,
+            ram=ram,
+        )
+    elif device == "edge-manual":
+        job_id = start_job(
+            "add_devices",
+            _add.run_edge_manual,
+            host, user, password,
+            lab_name=lab_name,
+            version=version,
             count=count,
             cpus=cpus,
             ram=ram,

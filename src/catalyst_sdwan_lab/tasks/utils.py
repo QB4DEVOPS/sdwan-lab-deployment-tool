@@ -634,6 +634,103 @@ def collect_control_components(lab: Any) -> list[tuple[str, str]]:
     return components
 
 
+_MANAGER_RESTART_ATTEMPTS = 20
+_MANAGER_RESTART_INTERVAL = 15
+
+
+def manager_connection_lost(exc: BaseException) -> bool:
+    """True when the Manager restarted and closed the HTTP connection."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (ConnectionResetError, requests.exceptions.ConnectionError)):
+            return True
+        message = str(current).lower()
+        if (
+            "connection aborted" in message
+            or "forcibly closed" in message
+            or "connection reset" in message
+        ):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _is_manager_device(device: dict[str, Any]) -> bool:
+    kind = str(device.get("personality") or device.get("deviceType") or "").lower()
+    return kind == "vmanage"
+
+
+def _certificate_installed(client: ManagerClient, device_ip: str) -> bool:
+    for device in client.get_controllers():
+        if device.get("deviceIP") != device_ip:
+            continue
+        serial = device.get("serialNumber") or ""
+        return serial not in ("", "No certificate installed")
+    return False
+
+
+def _wait_for_manager_restart(
+    client: ManagerClient, on_status: Callable[[str], None]
+) -> None:
+    on_status("Waiting for SD-WAN Manager...")
+    last_error: Exception | None = None
+    for _ in range(_MANAGER_RESTART_ATTEMPTS):
+        try:
+            client.reconnect()
+            log.info("SD-WAN Manager login successful")
+            return
+        except (ManagerAPIError, requests.exceptions.RequestException) as exc:
+            last_error = exc
+            time.sleep(_MANAGER_RESTART_INTERVAL)
+    raise ManagerAPIError(f"SD-WAN Manager did not return after restart: {last_error}")
+
+
+def _sign_other_certificates(
+    client: ManagerClient,
+    certs: Certs,
+    device_ips: list[str],
+    pki: Literal["enterprise", "cisco"],
+) -> None:
+    if not device_ips:
+        return
+    with ThreadPoolExecutor() as pool:
+        futures = [
+            pool.submit(sign_device_cert, client, certs, ip, pki=pki) for ip in device_ips
+        ]
+        for future in futures:
+            future.result()
+
+
+def _sign_manager_certificate(
+    client: ManagerClient,
+    certs: Certs,
+    device_ip: str,
+    on_status: Callable[[str], None],
+    *,
+    pki: Literal["enterprise", "cisco"],
+) -> None:
+    """Sign the Manager last. Installing its certificate restarts the web server."""
+    for attempt in (1, 2):
+        try:
+            sign_device_cert(client, certs, device_ip, pki=pki)
+            return
+        except ManagerAPIError as exc:
+            if not manager_connection_lost(exc):
+                raise
+            log.info(
+                "Manager closed the connection while installing its certificate. Retrying..."
+            )
+            _wait_for_manager_restart(client, on_status)
+            if _certificate_installed(client, device_ip):
+                log.info("Certificate installed for %s", device_ip)
+                return
+            if attempt == 2:
+                raise
+            log.info("Manager certificate is not installed. Signing it again...")
+
+
 def onboard_control_components(
     client: ManagerClient,
     certs: Certs,
@@ -654,16 +751,27 @@ def onboard_control_components(
                 raise
 
     controllers = client.get_controllers()
+    local_system_ip = ""
+    try:
+        local_system_ip = client.get_local_system_ip()
+    except (ManagerAPIError, requests.exceptions.RequestException):
+        local_system_ip = ""
+    pending_managers: list[str] = []
+    pending_others: list[str] = []
+    for device in controllers:
+        ip = device.get("deviceIP") or ""
+        if not ip or device.get("serialNumber") != "No certificate installed":
+            continue
+        if _is_manager_device(device) or (local_system_ip and ip == local_system_ip):
+            pending_managers.append(ip)
+        else:
+            pending_others.append(ip)
     on_status("Signing certificates for control components...")
-    pending = [
-        d.get("deviceIP", "")
-        for d in controllers
-        if d.get("serialNumber") == "No certificate installed" and d.get("deviceIP")
-    ]
-    with ThreadPoolExecutor() as pool:
-        futures = [pool.submit(sign_device_cert, client, certs, ip, pki=pki) for ip in pending]
-        for f in futures:
-            f.result()
+    _sign_other_certificates(client, certs, pending_others, pki)
+    for device_ip in pending_managers:
+        _sign_manager_certificate(
+            client, certs, device_ip, on_status, pki=pki,
+        )
 
 
 def trigger_rediscovery(client: ManagerClient) -> None:
