@@ -1,4 +1,4 @@
-# Catalyst SD-WAN Lab (unreleased)
+# Catalyst SD-WAN Lab 3.3.0 [Dec 8, 2026]
 
 - Add `--staging` to `deploy` (and a `staging` option on the MCP `deploy` tool) to start the lab with CML node staging, which needs CML 2.10 or later: one lab start boots the underlay and Gateway first, then Manager, Validator and Controller by priority, and a node that fails to boot aborts the start; it is not repeated with `--retry`
 - Reject a starting PAT port outside CML's PATty range (2000-7999, so at most 7988 to leave room for the 12 ports of a full cluster: 3 Managers, 2 Controllers, 2 Validators and Jump) in `deploy` and `restore`, in the CLI and the MCP tools, instead of failing later in CML
