@@ -30,6 +30,7 @@ from .deploy import (
 from .utils import (
     CML_DEPLOY_TEMPLATES_DIR,
     PAT_HTTPS_PORT,
+    PAT_PORT_MAX,
     PAT_SSH_PORT,
     SDWAN_CTRL_NODE_DEFS,
     VALIDATOR_FQDN,
@@ -120,6 +121,7 @@ def run_control_component(
             device_ips: list[str] = []
             ssh_ports: list[tuple[str, int]] = []
             patty = _mgmt_switch(lab) is not None
+            _require_pat_room(lab, count)
             for i in range(count):
                 num = _next_device_num(lab, num_re)
                 update(f"Adding {label_prefix}{num} to CML ({i + 1}/{count})...")
@@ -863,6 +865,24 @@ def _used_pat_ports(lab: Lab) -> set[int]:
     return ports
 
 
+def _require_pat_room(lab: Lab, needed: int) -> None:
+    """Fail before creating nodes when CML's PATty range cannot fit their ports."""
+    if _mgmt_switch(lab) is None:
+        return
+    used = _used_pat_ports(lab)
+    if not used:
+        return
+    if max(used) + needed > PAT_PORT_MAX:
+        log.error(
+            "Not enough PAT ports left. Adding these nodes needs %s more, the highest "
+            "port in use is %s, and CML's PATty range ends at %s.",
+            needed,
+            max(used),
+            PAT_PORT_MAX,
+        )
+        raise typer.Exit(1)
+
+
 def _assign_pat(lab: Lab, node: Node, internal_port: int) -> int | None:
     """Cable eth0 to the Mgmt switch and publish one PAT.
 
@@ -875,8 +895,10 @@ def _assign_pat(lab: Lab, node: Node, internal_port: int) -> int | None:
     if not used:
         return None
     port = max(used) + 1
-    if port > 65535:
-        log.error("No PAT port left for %s.", node.label)
+    if port > PAT_PORT_MAX:
+        log.error(
+            "No PAT port left for %s. CML's PATty range ends at %s.", node.label, PAT_PORT_MAX
+        )
         raise typer.Exit(1)
     mgmt = _mgmt_switch(lab)
     assert mgmt is not None
@@ -930,6 +952,7 @@ def _create_manager_nodes(
         log.error("VPN0 switch not found in lab.")
         raise typer.Exit(1)
 
+    _require_pat_room(lab, 2 * count)
     template = _CLOUD_INIT_ENV.get_template("manager-cloud-init.j2")
     existing_managers = [n for n in lab.nodes() if n.node_definition == "cat-sdwan-manager"]
     base_num = len(existing_managers)

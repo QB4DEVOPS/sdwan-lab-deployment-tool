@@ -21,6 +21,7 @@ from catalyst_sdwan_lab.tasks.add import (
     _next_device_num,
     _next_system_ip_num,
     _render_device_cloud_init,
+    _require_pat_room,
     _wait_for_controllers_ready,
     _wait_for_csrs,
 )
@@ -594,3 +595,47 @@ class TestAssignServerSshPat:
         assert port == 3909
         node.add_tag.assert_called_once_with("pat:3909:443")
         lab.create_link.assert_not_called()
+
+
+class TestPatRange:
+    def _assign(self, highest: int, internal_port: int = 22) -> tuple[int | None, MagicMock]:
+        lab = MagicMock()
+        node = MagicMock()
+        node.label = "Controller09"
+        eth0 = MagicMock()
+        eth0.connected = True
+        with (
+            patch("catalyst_sdwan_lab.tasks.add._mgmt_switch", return_value=MagicMock()),
+            patch("catalyst_sdwan_lab.tasks.add._used_pat_ports", return_value={highest}),
+            patch("catalyst_sdwan_lab.tasks.add._sync_until_interface", return_value=eth0),
+        ):
+            return _assign_pat(lab, node, internal_port), node
+
+    def test_last_port_in_the_patty_range_is_used(self) -> None:
+        port, node = self._assign(7998)
+        assert port == 7999
+        node.add_tag.assert_called_once_with("pat:7999:22")
+
+    def test_port_past_the_patty_range_is_refused(self) -> None:
+        with pytest.raises(Exit):
+            self._assign(7999)
+
+    def test_room_check_counts_two_ports_per_manager(self) -> None:
+        lab = MagicMock()
+        with (
+            patch("catalyst_sdwan_lab.tasks.add._mgmt_switch", return_value=MagicMock()),
+            patch("catalyst_sdwan_lab.tasks.add._used_pat_ports", return_value={7995}),
+        ):
+            _require_pat_room(lab, 2 * 2)
+            with pytest.raises(Exit):
+                _require_pat_room(lab, 2 * 3)
+
+    def test_room_check_ignores_labs_without_patty(self) -> None:
+        lab = MagicMock()
+        with patch("catalyst_sdwan_lab.tasks.add._mgmt_switch", return_value=None):
+            _require_pat_room(lab, 1000)
+        with (
+            patch("catalyst_sdwan_lab.tasks.add._mgmt_switch", return_value=MagicMock()),
+            patch("catalyst_sdwan_lab.tasks.add._used_pat_ports", return_value=set()),
+        ):
+            _require_pat_room(lab, 1000)

@@ -1,3 +1,8 @@
+# Catalyst SD-WAN Lab (unreleased)
+
+- Reject a starting PAT port outside CML's PATty range (2000-7999, so at most 7988 to leave room for the 12 ports of a full cluster: 3 Managers, 2 Controllers, 2 Validators and Jump) in `deploy` and `restore`, in the CLI and the MCP tools, instead of failing later in CML
+- Stop `add` and `restore` assigning PAT ports past the end of CML's PATty range (7999) instead of 65535; `add` checks before creating nodes, counting two ports per Manager, and `restore` now fails with an error instead of silently leaving extra Managers unpublished
+
 # Catalyst SD-WAN Lab 3.2.2 [Dec 3, 2026]
 
 - Update to `virl2-client` 2.11, which moved from `httpx` to `httpx2`; an unreachable CML is reported as `Cannot reach CML` again instead of a raw traceback

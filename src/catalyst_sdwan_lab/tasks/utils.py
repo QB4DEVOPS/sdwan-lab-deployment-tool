@@ -108,7 +108,14 @@ JUMP_VNC_OFFSET = 4
 MANAGER_SSH_OFFSET = 5
 JUMP_SSH_PORT = PAT_SSH_PORT
 JUMP_VNC_PORT = 5900
-MAX_PAT_START = 65535 - MANAGER_SSH_OFFSET
+# CML's PATty service only allows external ports 2000-7999.
+# https://developer.cisco.com/docs/modeling-labs/patty-tool-overview/
+PAT_PORT_MIN = 2000
+PAT_PORT_MAX = 7999
+# A full cluster (3 Managers, 2 Controllers, 2 Validators and Jump) publishes 12
+# ports, so the highest start leaves room for all of them.
+PAT_CLUSTER_PORTS = 12
+MAX_PAT_START = PAT_PORT_MAX - (PAT_CLUSTER_PORTS - 1)
 
 
 class PatPortError(ValueError):
@@ -129,12 +136,12 @@ def resolve_pat_port(pat_port: int | None, manager_port: int | None) -> int | No
             "starting PAT port. Use one, or pass the same value."
         )
     port = pat_port if pat_port is not None else manager_port
-    if port is not None and not 1 <= port <= MAX_PAT_START:
+    if port is not None and not PAT_PORT_MIN <= port <= MAX_PAT_START:
         raise PatPortError(
-            "Starting PAT port must be from 1 to "
-            f"{MAX_PAT_START} so Manager HTTPS, Validator SSH, Controller SSH, Jump SSH, "
-            "Jump VNC, and Manager SSH each get a port. "
-            f"Got {port}."
+            f"Starting PAT port must be from {PAT_PORT_MIN} to {MAX_PAT_START}. "
+            f"CML's PATty service allows ports {PAT_PORT_MIN}-{PAT_PORT_MAX}, and "
+            f"A full cluster publishes {PAT_CLUSTER_PORTS} ports (3 Managers, 2 Controllers, "
+            f"2 Validators and Jump), so the start must leave room for all of them. Got {port}."
         )
     return port
 

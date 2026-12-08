@@ -59,5 +59,15 @@ class TestResolvePatPort:
 
     def test_start_must_leave_room_for_every_published_port(self) -> None:
         with pytest.raises(PatPortError):
-            resolve_pat_port(65531, None)
-        assert resolve_pat_port(65530, None) == 65530
+            resolve_pat_port(7989, None)
+        assert resolve_pat_port(7988, None) == 7988
+
+    def test_start_below_patty_range_is_rejected(self) -> None:
+        with pytest.raises(PatPortError):
+            resolve_pat_port(1999, None)
+        assert resolve_pat_port(2000, None) == 2000
+
+    def test_ports_outside_patty_range_are_rejected(self) -> None:
+        for port in (1, 100, 8443, 65530):
+            with pytest.raises(PatPortError):
+                resolve_pat_port(port, None)

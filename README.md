@@ -203,7 +203,7 @@ csdwan deploy [OPTIONS] <version>
 | `--manager-ip` | `MANAGER_IP` | Manager IP address (direct mode) |
 | `--manager-mask` | `MANAGER_MASK` | Subnet mask, e.g. `/24` (direct mode) |
 | `--manager-gateway` | `MANAGER_GATEWAY` | Default gateway (direct mode) |
-| `--pat-port` | `PAT_PORT` | Starting PATty port. Publishes Manager HTTPS on this port. External connects directly to the Manager. Pass it on each command. Two deploys on one CML host need different ports |
+| `--pat-port` | `PAT_PORT` | Starting PATty port, 2000-7988. Publishes Manager HTTPS on this port. External connects directly to the Manager. Pass it on each command. Two deploys on one CML host need different ports |
 | `--share-nat` | | Requires `--pat-port`. Connects Manager, Validator, Controller, and Jump eth0 to NAT through a Mgmt switch and publishes their ports. Jump eth1 is 172.16.1.250 on INET. Off unless set |
 | `--manager-port` | `MANAGER_PORT` | Same starting port as `--pat-port` |
 | `--manager-user` | `MANAGER_USER` | Manager username (default: `admin`) |
@@ -262,6 +262,15 @@ csdwan deploy 20.15.1 --pat-port 2930 --lab my-lab --share-nat
 ```
 
 Jump has two cables. `eth0` is on the Mgmt switch. `eth1` is `172.16.1.250` on the INET switch.
+
+**PATty port range:**
+
+CML's PATty service only allows external ports 2000-7999 ([PATty tool overview](https://developer.cisco.com/docs/modeling-labs/patty-tool-overview/)). The tool applies that range to every PAT port it assigns:
+
+- `--pat-port` (and `--manager-port`) must be from 2000 to 7988, for `deploy` and `restore`, in the CLI and the MCP tools. The ceiling leaves room for a full cluster of 12 ports at the top of the range: 3 Managers (HTTPS and SSH each), 2 Controllers, 2 Validators, and Jump (SSH and VNC). A start of 7988 uses 7988-7999. A plain 6-port `--share-nat` deploy needs only 6 ports, but it is held to the same limit.
+- `add` and `restore` give each later Manager, Validator, or Controller the next free port above the highest `pat:` tag. A port past 7999 is refused. `add` checks before it creates any nodes, and counts two ports for each Manager and one for each Validator or Controller. Edges and SD-Routing nodes do not use a PAT.
+- The range comes from the Cisco documentation and is built into the tool. A CML host configured with a different range is not detected.
+- Two deploys on one CML host need non-overlapping ports. Check the `pat:<external>:<internal>` tags on the nodes in CML to see which ports are taken.
 
 **Lab page:**
 
@@ -464,7 +473,7 @@ csdwan restore [OPTIONS] <backup>
 |---|---|---|
 | `--lab` | `LAB_NAME` | CML lab name. Pass it on each command. Leave `LAB_NAME` out of a shared env file so two deploys can use different names |
 | `--manager-ip` | `MANAGER_IP` | Manager IP address (direct mode) |
-| `--pat-port` | `PAT_PORT` | Starting PATty port. Manager HTTPS uses this port. If the backup already has the shared NAT switch, Validator SSH is +1, Controller SSH +2, Jump SSH +3, Jump VNC +4, and Manager SSH +5. Each extra Manager on that switch gets the next free HTTPS port. Pass it on each command. Two deploys on one CML host need different ports |
+| `--pat-port` | `PAT_PORT` | Starting PATty port, 2000-7988. Manager HTTPS uses this port. If the backup already has the shared NAT switch, Validator SSH is +1, Controller SSH +2, Jump SSH +3, Jump VNC +4, and Manager SSH +5. Each extra Manager on that switch gets the next free HTTPS port. Pass it on each command. Two deploys on one CML host need different ports |
 | `--manager-port` | `MANAGER_PORT` | Same starting port as `--pat-port` |
 | `--manager-mask` | `MANAGER_MASK` | Manager subnet mask (direct mode) |
 | `--manager-gateway` | `MANAGER_GATEWAY` | Manager default gateway (direct mode) |
@@ -645,6 +654,8 @@ Per CML lab:
 - 10 SD-Routing Edges
 
 The full topology requires at least 9 nodes and is not supported on CML Free.
+
+PATty only publishes ports 2000-7999, and each Manager uses two of them. The per-lab maximums above need more ports than the 12 that the 7988 `--pat-port` ceiling reserves. `add` refuses a node whose port would pass 7999, so choose a lower start port if you plan to grow the lab toward those maximums.
 
 ## Offline Installation
 

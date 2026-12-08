@@ -23,6 +23,7 @@ from .utils import (
     JUMP_VNC_PORT,
     MANAGER_SSH_OFFSET,
     PAT_HTTPS_PORT,
+    PAT_PORT_MAX,
     PAT_SSH_PORT,
     SDWAN_CTRL_NODE_DEFS,
     VALIDATOR_PAT_OFFSET,
@@ -498,8 +499,13 @@ def _apply_control_plane_pat(topology: Any, start: int, primary_manager_id: str 
     ]
     for node in extras:
         port = (max(used) + 1) if used else start
-        if port > 65535:
-            break
+        if port > PAT_PORT_MAX:
+            log.error(
+                "No PAT port left for %s. CML's PATty range ends at %s.",
+                node.get("label") or node.get("id"),
+                PAT_PORT_MAX,
+            )
+            raise typer.Exit(1)
         _set_https_pat_tag(node, port)
         used.add(port)
 

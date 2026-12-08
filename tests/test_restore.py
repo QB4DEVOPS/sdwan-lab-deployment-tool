@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from typer import Exit
 
 from catalyst_sdwan_lab.tasks.restore import (
     _apply_control_plane_pat,
@@ -134,6 +135,40 @@ class TestFindPrimaryManagerId:
         by_label = {node["label"]: node for node in topology["nodes"]}
         assert by_label["Manager01"]["tags"] == ["pat:3900:443", "pat:3905:22"]
         assert by_label["Manager02"]["tags"] == ["pat:3906:443"]
+
+    def _two_managers_on_nat_switch(self) -> dict:
+        def manager(node_id: str, label: str) -> dict:
+            return {
+                "id": node_id,
+                "node_definition": "cat-sdwan-manager",
+                "label": label,
+                "tags": [],
+            }
+
+        return self._topology(
+            nodes=[
+                manager("n0", "Manager01"),
+                manager("n11", "Manager02"),
+                {"id": "n9", "node_definition": "unmanaged_switch", "label": "Mgmt"},
+                {"id": "n5", "node_definition": "external_connector", "label": "External"},
+            ],
+            links=[
+                {"n1": "n5", "n2": "n9", "i1": "i0", "i2": "i0"},
+                {"n1": "n0", "n2": "n9", "i1": "i0", "i2": "i1"},
+                {"n1": "n11", "n2": "n9", "i1": "i0", "i2": "i5"},
+            ],
+        )
+
+    def test_added_manager_past_the_patty_range_is_refused(self) -> None:
+        topology = self._two_managers_on_nat_switch()
+        with pytest.raises(Exit):
+            _apply_control_plane_pat(topology, 7994, "n0")
+
+    def test_added_manager_on_the_last_patty_port_is_accepted(self) -> None:
+        topology = self._two_managers_on_nat_switch()
+        _apply_control_plane_pat(topology, 7993, "n0")
+        by_label = {node["label"]: node for node in topology["nodes"]}
+        assert by_label["Manager02"]["tags"] == ["pat:7999:443"]
 
 
 class TestFindBackupRoot:
