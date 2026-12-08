@@ -211,7 +211,7 @@ def deploy(
             "--pat-port",
             envvar="PAT_PORT",
             help=(
-                "Starting PATty port. Manager HTTPS on this port. "
+                "Starting PATty port, 2000-7988. Manager HTTPS on this port. "
                 "With --share-nat: Validator SSH +1, Controller SSH +2, "
                 "Jump SSH +3, Jump VNC +4, Manager SSH +5. "
                 "Pass it on each command. Two deploys on one CML host need different ports"
@@ -298,7 +298,9 @@ def deploy(
             help=(
                 "Start the lab with CML node staging. Requires CML 2.10 or later. "
                 "One start command starts every server. Higher priority boots "
-                "first. Off unless set"
+                "first: underlay and Gateway 400, Manager01 300, Validator 200, "
+                "Controller 100. A node that fails to boot aborts the start. "
+                "Not repeated with --retry. Off unless set"
             ),
         ),
     ] = False,

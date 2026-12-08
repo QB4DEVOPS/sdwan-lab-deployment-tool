@@ -215,7 +215,7 @@ csdwan deploy [OPTIONS] <version>
 | `--retry` | | Resume Manager onboarding without recreating the lab |
 | `--print-lab-url` | | Print the CML lab page when the lab is created and again when deploy finishes. Off unless this flag is set |
 | `--open-lab` | | Open the CML lab page when the lab is created, and open the Manager website when Manager login succeeds. Both URLs are printed. Off unless this flag is set |
-| `--staging` | | Start the lab with CML node staging. Requires CML 2.10 or later. One start command starts every server. Higher priority boots first. Off unless set |
+| `--staging` | | Start the lab with CML node staging. Requires CML 2.10 or later. One start command starts every server. Higher priority boots first: underlay and Gateway 400, Manager01 300, extra Managers 250, Validator 200, Controller 100, edges 50. A node that fails to boot aborts the start. Not repeated with `--retry`. Off unless set |
 | `--serial-file` | | Custom `.viptela` serial file |
 | `--pki` | | Certificate signing mode: `enterprise` (default) or `cisco` (requires 20.18.2+) |
 | `--proxy-ip` | `PROXY_IP` | HTTP proxy hostname or IP for Manager's outbound connections |

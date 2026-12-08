@@ -194,7 +194,9 @@ async def deploy(
             Off unless set.
         staging: Start the lab with CML node staging. Requires CML 2.10 or
             later. One start command starts every server. Higher priority
-            boots first. Off unless set. Not repeated with retry.
+            boots first: underlay and Gateway 400, Manager01 300, Validator
+            200, Controller 100. A node that fails to boot aborts the start.
+            Off unless set. Not repeated with retry.
         serial_file: Path to custom .viptela serial file
         pki: Certificate signing mode: "enterprise" or "cisco"
         proxy_ip: HTTP proxy hostname or IP
