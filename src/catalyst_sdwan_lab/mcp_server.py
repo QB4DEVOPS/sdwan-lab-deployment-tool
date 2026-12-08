@@ -139,6 +139,7 @@ async def deploy(
     print_lab_url: bool = False,
     open_lab: bool = False,
     share_nat: bool = False,
+    staging: bool = False,
     serial_file: str | None = None,
     pki: str = "enterprise",
     proxy_ip: str = "",
@@ -191,6 +192,9 @@ async def deploy(
         open_lab: Open the CML lab page when the lab is created, and open the
             Manager website when Manager login succeeds. Both URLs are printed.
             Off unless set.
+        staging: Start the lab with CML node staging. Requires CML 2.10 or
+            later. One start command starts every server. Higher priority
+            boots first. Off unless set. Not repeated with retry.
         serial_file: Path to custom .viptela serial file
         pki: Certificate signing mode: "enterprise" or "cisco"
         proxy_ip: HTTP proxy hostname or IP
@@ -247,6 +251,7 @@ async def deploy(
         print_lab_url=print_lab_url,
         open_lab=open_lab,
         share_nat=share_nat,
+        staging=staging,
         serial_file=Path(serial_file) if serial_file else DEFAULT_SERIAL_FILE,
         pki=pki,
         proxy_ip=proxy_ip,
