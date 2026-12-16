@@ -566,9 +566,17 @@ It does steps 1 to 4 for every edge on the Manager first, then step 5 for every 
 4. Fetches the new bootstrap. The `uuid`, `org`, and `vbond` stay the same. The `otp` is new.
 5. Stops the edge if it is running, wipes it, writes the bootstrap, and starts it without waiting for it to boot. CML accepts that write only while the node is wiped.
 
-One failed edge does not stop the others. When every edge has been started, the command waits once for the repaired ones to onboard.
+One failed edge does not stop the others. When every edge has been started, the command waits once for all the repaired ones to onboard: certificate installed and reachable on the Manager. The Manager signs edge certificates one at a time, so a large batch takes longer than a small one. Any edge changing state (reachable, CSR generated, certificate installed) restarts a 10-minute timer. The wait fails only after 10 minutes with no change, or after 10 minutes plus 2 minutes per edge in total, and the error lists each pending edge with its state. Ten edges booting together on `sdwan-2edge` took about 19 minutes to onboard. The edges onboard in the order they finish booting, not the order they were started.
 
-When two or more SD-WAN edges were rebuilt, it then runs `clear sdwan omp all` on each of them through the CML console server, logging in with the edge `admin` account that the config group sets. The Controller keeps a wiped edge's old TLOCs. An edge rebuilt while its peer is down learns the peer's old IPsec key and keeps sending with it after the peer comes back with a new one, so BFD never comes up. A fresh OMP session makes each edge build its tunnels from the current TLOCs. The command then waits for every BFD session on those edges to come up. It clears OMP once more on an edge that is still down, and counts that edge as failed if BFD stays down.
+When two or more SD-WAN edges were rebuilt, it then runs `clear sdwan omp all` on each of them through the CML console server, logging in with the edge `admin` account that the config group sets. The Controller keeps a wiped edge's old TLOCs. An edge rebuilt while its peer is down learns the peer's old IPsec key and keeps sending with it after the peer comes back with a new one, so BFD never comes up. On the receiving edge this shows as `%IPSEC-3-HMAC_ERROR`, and a capture shows ICMP port unreachable replies to UDP 12346 while the receiver is still booting. A fresh OMP session makes each edge build its tunnels from the current TLOCs.
+
+The clear runs on every rebuilt edge. The command does not look for HMAC errors or stale keys first. It waits until every edge has onboarded, so the Controller has each edge's new TLOC, and until the edges have a control connection to the Controller. It then waits 30 seconds and clears OMP on each edge, about 8 seconds per edge. Next it waits up to 5 minutes for every BFD session on those edges to come up. It clears OMP once more on an edge that is still down, and counts that edge as failed if BFD stays down. On `sdwan-2edge` all 10 edges had 18 of 18 BFD sessions up within a minute of the last clear.
+
+To watch a rebuild, start a CML packet capture on the edge links once they come up. A wipe stops the links and ends any capture on them. The IOL switches send DTP inside ISL frames, so `not stp` alone still captures DTP every 30 seconds. This capture filter drops STP and every frame sent to a Cisco multicast address (DTP, CDP, VTP, PVST+, ISL):
+
+```
+not stp and not (ether[0:4] & 0xffffff00 = 0x01000c00)
+```
 
 Last, it triggers rediscovery, lists any edge that failed, and exits 1 if one did.
 
