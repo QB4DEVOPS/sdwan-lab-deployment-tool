@@ -41,11 +41,8 @@ class _Node:
     def wipe(self, wait: bool = False) -> None:
         self.events.append(("wipe", wait))
 
-    def start(self) -> None:
-        self.events.append(("start",))
-
-    def wait_until_converged(self) -> None:
-        self.events.append(("converged",))
+    def start(self, wait: bool | None = None) -> None:
+        self.events.append(("start", wait))
 
 
 def _cert_client(*states: str | None) -> MagicMock:
@@ -66,8 +63,7 @@ class TestInstallEdgeBootstrap:
             ("stop", True),
             ("wipe", True),
             ("configuration", "bootstrap"),
-            ("start",),
-            ("converged",),
+            ("start", False),
         ]
 
     def test_stopped_edge_is_wiped_before_the_write(self) -> None:
@@ -76,8 +72,7 @@ class TestInstallEdgeBootstrap:
         assert node.events == [
             ("wipe", True),
             ("configuration", "bootstrap"),
-            ("start",),
-            ("converged",),
+            ("start", False),
         ]
 
     def test_wiped_edge_is_written_and_started(self) -> None:
@@ -85,8 +80,7 @@ class TestInstallEdgeBootstrap:
         _install_edge_bootstrap(node, "bootstrap")
         assert node.events == [
             ("configuration", "bootstrap"),
-            ("start",),
-            ("converged",),
+            ("start", False),
         ]
 
 
@@ -145,6 +139,31 @@ class TestRepairEdges:
         assert names.index("decommission_vedge") < names.index("associate_config_group")
         assert names.index("associate_config_group") < names.index("get_bootstrap_config")
         assert ("configuration", "new-bootstrap") in node.events
+
+    def test_manager_steps_for_every_edge_run_before_any_edge_starts(self) -> None:
+        first = _Node("DEFINED_ON_CORE", "Edge03", f"- uuid : {_UUID_A}\n")
+        second = _Node("DEFINED_ON_CORE", "Edge04", f"- uuid : {_UUID_B}\n")
+        client = MagicMock()
+        client.find_vedge_certificate.side_effect = lambda uuid: {
+            "uuid": uuid, "vedgeCertificateState": "tokengenerated",
+        }
+        client.get_config_groups.return_value = [{"name": "edge_basic", "id": "g1"}]
+        client.get_config_group_variable_names.return_value = {"system_ip"}
+        fetched: list[str] = []
+
+        def bootstrap(uuid: str, wanif: str | None = None) -> str:
+            assert first.events == [] and second.events == []
+            fetched.append(uuid)
+            return f"bootstrap-{uuid}"
+
+        client.get_bootstrap_config.side_effect = bootstrap
+        with patch("catalyst_sdwan_lab.tasks.repair.wait_for_edges_onboarded") as wait:
+            failed = _repair_edges(client, self._lab(first, second), "v4", lambda _: None)
+        assert failed == []
+        assert fetched == [_UUID_A, _UUID_B]
+        assert first.events[-1] == ("start", False)
+        assert second.events[-1] == ("start", False)
+        assert wait.call_args.args[1] == [_UUID_A, _UUID_B]
 
     def test_one_failed_edge_does_not_stop_the_next(self) -> None:
         bad = _Node("DEFINED_ON_CORE", "Edge03", f"- uuid : {_UUID_A}\n")

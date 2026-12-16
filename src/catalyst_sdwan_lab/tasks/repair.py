@@ -283,7 +283,7 @@ _CLI_ERROR_RE = re.compile(r"(?m)^% ")
 
 
 def _install_edge_bootstrap(node: Any, bootstrap: str) -> None:
-    """Wipe the node, write the bootstrap, then start it.
+    """Wipe the node, write the bootstrap, then start it without waiting for the boot.
 
     CML accepts a configuration change only while the node is DEFINED_ON_CORE.
     STOPPED still has the old disk and rejects the write. A wiped boot is also
@@ -296,8 +296,7 @@ def _install_edge_bootstrap(node: Any, bootstrap: str) -> None:
     if state != "DEFINED_ON_CORE":
         node.wipe(wait=True)
     node.configuration = bootstrap
-    node.start()
-    node.wait_until_converged()
+    node.start(wait=False)
 
 
 class EdgeRepairError(Exception):
@@ -347,7 +346,7 @@ def _ensure_bootstrap_ready(
     )
 
 
-def _repair_edge(
+def _prepare_edge(
     client: ManagerClient,
     node: Any,
     uuid: str,
@@ -355,7 +354,8 @@ def _repair_edge(
     on_status: Callable[[str], None],
     *,
     rebootstrap: bool,
-) -> None:
+) -> str:
+    """Do the Manager steps for one edge and return its new bootstrap."""
     on_status(f"Checking the bootstrap token for {node.label}...")
     _ensure_bootstrap_ready(client, uuid, node.label, force=rebootstrap)
     on_status(f"Rebuilding bootstrap for {node.label}...")
@@ -377,11 +377,9 @@ def _repair_edge(
         )
     task_id = client.deploy_config_group(group_id, [uuid])
     client.wait_for_task(task_id)
-    bootstrap = client.get_bootstrap_config(
+    return client.get_bootstrap_config(
         uuid, wanif="GigabitEthernet1" if sdrouting else None,
     )
-    on_status(f"Wiping {node.label} and installing its bootstrap...")
-    _install_edge_bootstrap(node, bootstrap)
 
 
 def _repair_edges(
@@ -396,8 +394,11 @@ def _repair_edges(
 ) -> list[str]:
     """Rebuild every SD-WAN edge and return the labels of the ones that failed.
 
-    One failed edge does not stop the others. With clear_omp, the rebuilt
-    SD-WAN edges get a fresh OMP session once all of them have onboarded.
+    The Manager steps run for every edge first. Then every edge is wiped,
+    written, and started without waiting for its boot, and the command waits
+    once for all of them to onboard. One failed edge does not stop the others.
+    With clear_omp, the rebuilt SD-WAN edges get a fresh OMP session once all
+    of them have onboarded.
     """
     edges = [
         node
@@ -407,6 +408,7 @@ def _repair_edges(
     if not edges:
         log.info("No edges in the lab.")
         return []
+    prepared: list[tuple[Any, str, str]] = []
     repaired: list[str] = []
     repaired_labels: list[str] = []
     failed: list[str] = []
@@ -417,8 +419,19 @@ def _repair_edges(
             failed.append(node.label)
             continue
         try:
-            _repair_edge(client, node, uuid, ip_type, on_status, rebootstrap=rebootstrap)
+            bootstrap = _prepare_edge(
+                client, node, uuid, ip_type, on_status, rebootstrap=rebootstrap,
+            )
         except (EdgeRepairError, ManagerAPIError, CmlAPIError, RuntimeError) as exc:
+            log.error("%s was not repaired: %s", node.label, exc)
+            failed.append(node.label)
+            continue
+        prepared.append((node, uuid, bootstrap))
+    for node, uuid, bootstrap in prepared:
+        on_status(f"Wiping {node.label} and installing its bootstrap...")
+        try:
+            _install_edge_bootstrap(node, bootstrap)
+        except (CmlAPIError, RuntimeError) as exc:
             log.error("%s was not repaired: %s", node.label, exc)
             failed.append(node.label)
             continue

@@ -558,15 +558,15 @@ Before it touches any edge, it checks the control plane and exits if any check f
 - The Manager lists a Validator and a Controller with a certificate installed.
 - The config group each edge uses exists: `edge_basic`, or `sdrouting_basic` for an `SD-Edge`.
 
-For each edge it then does this, in order:
+It does steps 1 to 4 for every edge on the Manager first, then step 5 for every edge, so the edges boot together instead of one after another:
 
 1. Reads the chassis UUID from the bootstrap stored on the CML node. A wipe keeps that file.
 2. Reads the chassis certificate state on the Manager. The Manager issues a bootstrap only while the chassis is Token Generated or Bootstrap Config Generated. An edge wiped after it onboarded is still Certificate Installed, and the token in its stored file is spent. That chassis is decommissioned (**Decommission WAN Edge**). The Manager keeps the UUID, drops the old certificate, and issues a new token.
 3. Associates the config group, sets the edge's variables, and deploys the group. Decommissioning clears that association.
 4. Fetches the new bootstrap. The `uuid`, `org`, and `vbond` stay the same. The `otp` is new.
-5. Stops the edge if it is running, wipes it, writes the bootstrap, and starts it. CML accepts that write only while the node is wiped.
+5. Stops the edge if it is running, wipes it, writes the bootstrap, and starts it without waiting for it to boot. CML accepts that write only while the node is wiped.
 
-One failed edge does not stop the others. When every edge has been tried, the command waits for the repaired ones to onboard.
+One failed edge does not stop the others. When every edge has been started, the command waits once for the repaired ones to onboard.
 
 When two or more SD-WAN edges were rebuilt, it then runs `clear sdwan omp all` on each of them through the CML console server, logging in with the edge `admin` account that the config group sets. The Controller keeps a wiped edge's old TLOCs. An edge rebuilt while its peer is down learns the peer's old IPsec key and keeps sending with it after the peer comes back with a new one, so BFD never comes up. A fresh OMP session makes each edge build its tunnels from the current TLOCs. The command then waits for every BFD session on those edges to come up. It clears OMP once more on an edge that is still down, and counts that edge as failed if BFD stays down.
 

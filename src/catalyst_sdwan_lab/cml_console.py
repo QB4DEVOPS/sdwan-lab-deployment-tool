@@ -31,18 +31,22 @@ def _read_until(
 
 
 _AT_PROMPT_RE = re.compile(
-    r"(Username:|Password:|[\w.-]+(\(config[^)]*\))?[#>])\s*$"
+    r"(?m)^(Username:|Password:|[\w.-]+(\(config[^)]*\))?[#>])\s*$"
 )
+_EXEC_PROMPT_RE = re.compile(r"(?m)^[\w.-]+#\s*$")
 
 
 def _login(channel: paramiko.Channel, username: str, password: str) -> None:
-    """Get from whatever the console shows to privileged exec."""
+    """Get from whatever the console shows to privileged exec.
+
+    Syslog lines can follow a prompt, so the last prompt on its own line counts.
+    """
     channel.send(b"\r")
     for _ in range(8):
         buf = _read_until(channel, _AT_PROMPT_RE, _TIMEOUT)
         if _LOGIN_FAILED_RE.search(buf):
             raise ConsoleError("The console login was refused.")
-        tail = buf.rstrip().splitlines()[-1] if buf.strip() else ""
+        tail = list(_AT_PROMPT_RE.finditer(buf))[-1].group(1)
         if tail.endswith("Username:"):
             channel.send(f"{username}\r".encode())
         elif tail.endswith("Password:"):
@@ -86,7 +90,7 @@ def run_exec_command(
         _login(channel, username, password)
         channel.send(f"{command}\r".encode())
         time.sleep(1)
-        output = _read_until(channel, re.compile(r"[\w.-]+#\s*$"), _TIMEOUT)
+        output = _read_until(channel, _EXEC_PROMPT_RE, _TIMEOUT)
         channel.send(b"exit\r")
         time.sleep(1)
         return output
