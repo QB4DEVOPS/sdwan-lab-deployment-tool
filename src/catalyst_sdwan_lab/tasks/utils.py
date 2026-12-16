@@ -409,27 +409,57 @@ def wait_for_edges_onboarded(
     uuids: list[str],
     *,
     timeout: int = 600,
+    per_edge: int = 120,
     on_progress: Callable[[int, int], None] | None = None,
+    clock: Callable[[], float] = time.time,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> None:
+    """Wait until every edge has its certificate installed and is reachable.
+
+    The Manager signs edge certificates one at a time, so a large batch can take
+    longer than ``timeout``. Any edge changing state pushes the deadline out by
+    ``timeout``; the wait fails only after ``timeout`` seconds without a change, or
+    after ``timeout`` plus ``per_edge`` seconds for each edge in total.
+    """
     pending = set(uuids)
     total = len(uuids)
-    deadline = time.time() + timeout
-    while pending and time.time() < deadline:
+    start = clock()
+    cap = start + timeout + per_edge * total
+    deadline = start + timeout
+    stages: dict[str, tuple[Any, ...]] = {}
+    first_poll = True
+    while pending and clock() < min(deadline, cap):
         for v in client.get_vedges():
             uuid = v.get("uuid", "")
-            if (
-                uuid in pending
-                and v.get("certInstallStatus") == "Installed"
-                and v.get("reachability") == "reachable"
-            ):
+            if uuid not in pending:
+                continue
+            stage = (v.get("vedgeCertificateState"), v.get("reachability"))
+            if not first_poll and stages.get(uuid) != stage:
+                deadline = clock() + timeout
+                log.info("Edge %s is now %s, %s", uuid, stage[0], stage[1])
+            stages[uuid] = stage
+            if v.get("certInstallStatus") == "Installed" and v.get("reachability") == "reachable":
                 pending.discard(uuid)
                 log.info("Edge %s onboarded", uuid)
                 if on_progress:
                     on_progress(total - len(pending), total)
+        first_poll = False
         if pending:
-            time.sleep(10)
+            sleep(10)
     if pending:
-        log.error("Timed out waiting for edges to onboard: %s", ", ".join(sorted(pending)))
+        reason = (
+            f"no edge changed state for {timeout} s"
+            if clock() >= deadline
+            else f"the {timeout + per_edge * total} s limit for {total} edges was reached"
+        )
+        log.error(
+            "Timed out waiting for edges to onboard (%s): %s",
+            reason,
+            ", ".join(
+                f"{uuid} ({', '.join(str(s) for s in stages.get(uuid, ('not listed',)))})"
+                for uuid in sorted(pending)
+            ),
+        )
         raise typer.Exit(1)
 
 VALIDATOR_FQDN = "validator.sdwan.local"

@@ -7,6 +7,7 @@
 - One failed edge no longer stops `repair` from rebuilding the others. Failed edges are listed at the end and the command exits 1
 - After the edges onboard, `repair` and `repair-edges` run `clear sdwan omp all` on every rebuilt SD-WAN edge through the CML console server, then wait for BFD. An edge rebuilt while its peer was down kept the peer's old IPsec key and its tunnels never came up. An edge whose BFD stays down is listed as failed
 - `repair` and `repair-edges` run the Manager steps for every edge first, then wipe and start all the edges without waiting for each one to boot. The edges boot together instead of about four minutes apart
+- The edge onboard wait in `add`, `repair`, `repair-edges`, and `restore` no longer fails after a fixed 10 minutes. The Manager signs edge certificates one at a time, so 10 edges booting together took about 19 minutes. Each edge state change now restarts the 10-minute timer, with a limit of 10 minutes plus 2 minutes per edge. The timeout error lists each pending edge with its certificate state and reachability
 
 # Catalyst SD-WAN Lab 3.3.0 [Dec 8, 2026]
 
