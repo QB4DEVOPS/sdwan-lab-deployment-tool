@@ -1,3 +1,7 @@
+# Unreleased
+
+- Add `csdwan repair <version> --lab <name>` to put Manager state back on a lab whose nodes are already there. It does not create or delete nodes. It replays the Manager settings, cluster enrollment, control-component certificates, serial file, basic configuration, controller network settings or templates, Gateway DNS, and edge bootstraps that a wipe drops. No Cluster switch skips cluster enrollment. Each extra Manager is enrolled at `172.16.254.N` when that address is not already Ready. Document the command in the README
+
 # Catalyst SD-WAN Lab 3.3.0 [Dec 8, 2026]
 
 - Add `--staging` to `deploy` (and a `staging` option on the MCP `deploy` tool) to start the lab with CML node staging, which needs CML 2.10 or later: one lab start boots the underlay and Gateway first, then Manager, Validator and Controller by priority, and a node that fails to boot aborts the start; it is not repeated with `--retry`

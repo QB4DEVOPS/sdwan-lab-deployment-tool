@@ -499,11 +499,59 @@ csdwan restore /backups/my-lab --manager-ip 10.0.0.10 --manager-mask /24 --manag
 
 ---
 
+### `repair`
+
+Puts Manager state back on a lab whose nodes are already there. A wipe, or a later import of the same topology, brings the nodes, cables, addresses, and day-0 config back and drops the Manager disk. Repair replays what that drop removes. It does not create or delete nodes.
+
+The lab has to already exist, and its notes have to carry the Manager address this tool wrote at deploy time. The Manager has to be up. The default Manager password `admin` is refused.
+
+Repair does this, in order:
+
+1. Waits for Manager and restores its settings: organization, certificate, PKI mode, and proxy.
+2. Repairs the cluster when the lab has a Cluster switch and a Manager other than Manager01. Manager01 gets its cluster address back. Each other Manager is enrolled at `172.16.254.N` unless that address is already Ready. No Cluster switch skips this step. A Cluster switch with only Manager01 skips it too.
+3. Signs the Validator and Controller certificates.
+4. Uploads the serial file.
+5. Imports the basic configuration. On Manager 20.18 or later it applies controller network settings. On older versions it imports the controller templates and attaches them.
+6. Restores the Validator addresses on the Gateway DNS.
+7. Rebuilds each SD-WAN and SD-Routing edge from its config group, writes that bootstrap onto the node, restarts the node, and waits for it to onboard. Manual C8000v routers are left as they are.
+8. Triggers network rediscovery.
+
+```
+csdwan repair [OPTIONS] <version>
+```
+
+**Positional arguments:**
+
+| Argument | Description |
+|---|---|
+| `version` | SD-WAN Manager version, for example `20.18.2.1` |
+
+**Options:**
+
+| Option | Env var | Description |
+|---|---|---|
+| `--lab` | `LAB_NAME` | CML lab name. Pass it on each command. Leave `LAB_NAME` out of a shared env file so two deploys can use different names |
+| `--manager-user` | `MANAGER_USER` | Manager username (default: `admin`) |
+| `--manager-pass` | `MANAGER_PASSWORD` | Manager password |
+| `--serial-file` | | Custom `.viptela` serial file. The organization name is read from this file |
+| `--pki` | | Certificate signing mode: `enterprise` (default) or `cisco` (requires 20.18.2+) |
+| `--proxy-ip` | `PROXY_IP` | HTTP proxy hostname or IP for Manager's outbound connections |
+| `--proxy-port` | `PROXY_PORT` | HTTP proxy port (default: `80`) |
+| `--no-proxy` | `NO_PROXY` | Additional no-proxy entries; RFC1918 ranges are always excluded |
+
+**Example:**
+
+```sh
+csdwan repair 20.18.2.1 --lab sdwan-20edge --pki enterprise
+```
+
+---
+
 ### Cisco PKI
 
 By default, control-plane certificates are signed by the included Enterprise CA. Cisco PKI uses Cisco's cloud signing infrastructure instead and requires Manager 20.18.2 or later.
 
-To use Cisco PKI, pass `--pki cisco` to `deploy` or `restore`. If Manager needs a proxy to reach Cisco's cloud, also pass `--proxy-ip`.
+To use Cisco PKI, pass `--pki cisco` to `deploy`, `restore`, or `repair`. If Manager needs a proxy to reach Cisco's cloud, also pass `--proxy-ip`.
 
 **Authentication flow:**
 

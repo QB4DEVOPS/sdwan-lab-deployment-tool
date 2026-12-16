@@ -1,8 +1,13 @@
+from unittest.mock import MagicMock
+
 import pytest
+from jinja2 import Environment, FileSystemLoader
 
 from catalyst_sdwan_lab.tasks.utils import (
+    CML_DEPLOY_TEMPLATES_DIR,
     PatPortError,
     _normalize_version,
+    collect_control_components,
     node_config_text,
     resolve_pat_port,
 )
@@ -38,6 +43,69 @@ def test_node_config_text_empty_list() -> None:
 
 def test_node_config_text_missing() -> None:
     assert node_config_text({}) == ""
+
+
+def _control_node(node_definition: str, configuration: str) -> MagicMock:
+    node = MagicMock()
+    node.node_definition = node_definition
+    node.configuration = configuration
+    return node
+
+
+def _render_control_config(template_name: str, **variables: object) -> str:
+    env = Environment(
+        loader=FileSystemLoader(str(CML_DEPLOY_TEMPLATES_DIR)),
+        trim_blocks=True,
+    )
+    return env.get_template(template_name).render(
+        root_ca="CA",
+        org_name="cml-sdwan-lab-tool",
+        share_nat=False,
+        validator_fqdn="validator.sdwan.local",
+        **variables,
+    )
+
+
+class TestCollectControlComponents:
+    @pytest.mark.parametrize(
+        "ip_type, validator, controller",
+        [
+            ("v4", "172.16.0.201", "172.16.0.101"),
+            ("dual", "172.16.0.201", "172.16.0.101"),
+            ("v6", "fc00:172:16::201", "fc00:172:16::101"),
+        ],
+    )
+    def test_interface_address_is_used_not_the_gateway(
+        self, ip_type: str, validator: str, controller: str,
+    ) -> None:
+        lab = MagicMock()
+        lab.nodes.return_value = [
+            _control_node(
+                "cat-sdwan-validator",
+                _render_control_config(
+                    "validator-cloud-init.j2", ip_type=ip_type, validator_num="01",
+                ),
+            ),
+            _control_node(
+                "cat-sdwan-controller",
+                _render_control_config(
+                    "controller-cloud-init.j2", ip_type=ip_type, controller_num="01",
+                ),
+            ),
+        ]
+        assert collect_control_components(lab) == [
+            (validator, "vbond"),
+            (controller, "vsmart"),
+        ]
+
+    def test_gateway_next_hop_alone_is_not_a_control_address(self) -> None:
+        gateway = "<address>172.16.0.254</address><address>fc00:172:16::254</address>"
+        lab = MagicMock()
+        lab.nodes.return_value = [
+            _control_node("cat-sdwan-validator", gateway),
+            _control_node("cat-sdwan-controller", gateway),
+        ]
+        assert collect_control_components(lab) == []
 
 
 class TestResolvePatPort:

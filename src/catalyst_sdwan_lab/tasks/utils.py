@@ -626,16 +626,29 @@ def _complete_initial_setup_workflow(client: ManagerClient) -> None:
     log.info("Initial setup workflow marked complete")
 
 
+# The interface address carries a prefix length. The VPN0 gateway next-hop is
+# 172.16.0.254 (and fc00:172:16::254) and has no prefix length. A search for
+# 172.16.0.2 plus more digits matches that gateway before 172.16.0.201.
+_INTERFACE_ADDRESS_RE = {
+    "vsmart": re.compile(
+        r"<address>((?:172\.16\.0\.1\d+)|(?:fc00:172:16::1\d+))/\d+"
+    ),
+    "vbond": re.compile(
+        r"<address>((?:172\.16\.0\.2\d+)|(?:fc00:172:16::2\d+))/\d+"
+    ),
+}
+
+
 def collect_control_components(lab: Any) -> list[tuple[str, str]]:
     components: list[tuple[str, str]] = []
     for node in lab.nodes():
         cfg = node.configuration or ""
         if node.node_definition == "cat-sdwan-controller":
-            m = re.search(r"<address>((?:172\.16\.0\.1\d+)|(?:fc00:172:16::1\d+))", cfg)
+            m = _INTERFACE_ADDRESS_RE["vsmart"].search(cfg)
             if m:
                 components.append((m.group(1), "vsmart"))
         elif node.node_definition == "cat-sdwan-validator":
-            m = re.search(r"<address>((?:172\.16\.0\.2\d+)|(?:fc00:172:16::2\d+))", cfg)
+            m = _INTERFACE_ADDRESS_RE["vbond"].search(cfg)
             if m:
                 components.append((m.group(1), "vbond"))
     return components
