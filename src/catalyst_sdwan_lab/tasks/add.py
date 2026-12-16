@@ -198,11 +198,7 @@ def run_control_component(
         finally:
             client.logout()
 
-    label = (
-        f"{label_prefix}{device_ips[0].split('.')[-1]}"
-        if count == 1
-        else f"{count} {device_type}s"
-    )
+    label = _added_label(nodes, device_type)
     pat_note = ""
     if ssh_ports:
         pat_note = " SSH " + ", ".join(f"{name} port {port}" for name, port in ssh_ports)
@@ -853,6 +849,10 @@ def _mgmt_switch(lab: Lab) -> Node | None:
         ),
         None,
     )
+
+
+def _added_label(nodes: list[Node], device_type: str) -> str:
+    return nodes[0].label if len(nodes) == 1 else f"{len(nodes)} {device_type}s"
 
 
 def _used_pat_ports(lab: Lab) -> set[int]:

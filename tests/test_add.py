@@ -16,6 +16,7 @@ from catalyst_sdwan_lab.tasks.add import (
     _add_sdwan_node,
     _add_to_manager_retrying,
     _add_wan_edge_node,
+    _added_label,
     _assign_pat,
     _assign_server_ssh_pat,
     _drop_unsupported_variables,
@@ -454,6 +455,16 @@ class TestAddToManagerRetrying:
         client.add_controller.side_effect = ManagerAPIError("unreachable")
         with pytest.raises(Exit):
             _add_to_manager_retrying(client, "172.16.0.101", "vsmart", timeout=-1)
+
+
+class TestAddedLabel:
+    def test_one_node_uses_its_label(self) -> None:
+        node = MagicMock()
+        node.label = "Controller02"
+        assert _added_label([node], "controller") == "Controller02"
+
+    def test_several_nodes_use_the_count(self) -> None:
+        assert _added_label([MagicMock(), MagicMock()], "validator") == "2 validators"
 
 
 class TestWaitForEdgesOnboarded:
