@@ -307,6 +307,14 @@ class ManagerClient:
     def create_network_hierarchy_entry(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._post("/dataservice/v1/network-hierarchy", payload) or {}
 
+    def get_bfd_sessions(self, system_ip: str) -> list[dict[str, Any]]:
+        return self._get(f"/dataservice/device/bfd/sessions?deviceId={system_ip}").get("data", [])
+
+    def get_control_connections(self, system_ip: str) -> list[dict[str, Any]]:
+        return self._get(
+            f"/dataservice/device/control/connections?deviceId={system_ip}"
+        ).get("data", [])
+
     def get_sync_status(self) -> list[dict[str, Any]]:
         return self._get("/dataservice/device/sync_status?groupId=all").get("data", [])
 

@@ -566,7 +566,11 @@ For each edge it then does this, in order:
 4. Fetches the new bootstrap. The `uuid`, `org`, and `vbond` stay the same. The `otp` is new.
 5. Stops the edge if it is running, wipes it, writes the bootstrap, and starts it. CML accepts that write only while the node is wiped.
 
-One failed edge does not stop the others. When every edge has been tried, the command waits for the repaired ones to onboard, triggers rediscovery, lists any edge that failed, and exits 1 if one did.
+One failed edge does not stop the others. When every edge has been tried, the command waits for the repaired ones to onboard.
+
+When two or more SD-WAN edges were rebuilt, it then runs `clear sdwan omp all` on each of them through the CML console server, logging in with the edge `admin` account that the config group sets. The Controller keeps a wiped edge's old TLOCs. An edge rebuilt while its peer is down learns the peer's old IPsec key and keeps sending with it after the peer comes back with a new one, so BFD never comes up. A fresh OMP session makes each edge build its tunnels from the current TLOCs. The command then waits for every BFD session on those edges to come up. It clears OMP once more on an edge that is still down, and counts that edge as failed if BFD stays down.
+
+Last, it triggers rediscovery, lists any edge that failed, and exits 1 if one did.
 
 This is for a virtual edge whose chassis is still on the WAN Edge list. A replaced (RMA) router is a new chassis and is not handled here.
 

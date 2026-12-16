@@ -3,11 +3,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer import Exit
 
+from catalyst_sdwan_lab.cml_console import ConsoleError
 from catalyst_sdwan_lab.manager_client import ManagerAPIError, ManagerClient
 from catalyst_sdwan_lab.tasks.repair import (
     EdgeRepairError,
     _ensure_bootstrap_ready,
     _install_edge_bootstrap,
+    _refresh_data_plane,
     _repair_edges,
     check_control_plane,
 )
@@ -229,6 +231,121 @@ class TestCheckControlPlane:
         client.get_config_groups.return_value = []
         with pytest.raises(Exit):
             check_control_plane(client, lab)
+
+
+def _data_plane_client(*rounds: dict[str, str]) -> MagicMock:
+    """Manager whose BFD state per system IP comes from one dict per poll round."""
+    client = MagicMock()
+    client.get_control_connections.return_value = [{"peer-type": "vsmart", "state": "up"}]
+    polls = iter(rounds)
+    current: dict[str, str] = {}
+
+    def bfd(system_ip: str) -> list[dict[str, str]]:
+        nonlocal current
+        if system_ip == "10.0.0.3":
+            current = next(polls, current)
+        state = current.get(system_ip)
+        return [] if state is None else [{"state": state}]
+
+    client.get_bfd_sessions.side_effect = bfd
+    return client
+
+
+class TestRefreshDataPlane:
+    _LABELS = ["Edge03", "Edge04"]
+
+    def test_clears_omp_on_every_edge_and_returns_nothing_when_bfd_comes_up(self) -> None:
+        client = _data_plane_client({"10.0.0.3": "up", "10.0.0.4": "up"})
+        cleared: list[str] = []
+        failed = _refresh_data_plane(
+            client, self._LABELS, cleared.append, lambda _: None, sleep=lambda _: None,
+        )
+        assert failed == []
+        assert cleared == ["Edge03", "Edge04"]
+
+    def test_clears_again_only_on_the_edge_still_down(self) -> None:
+        down = {"10.0.0.3": "up", "10.0.0.4": "down"}
+        rounds = [down] * 20 + [{"10.0.0.3": "up", "10.0.0.4": "up"}]
+        client = _data_plane_client(*rounds)
+        cleared: list[str] = []
+        failed = _refresh_data_plane(
+            client, self._LABELS, cleared.append, lambda _: None, sleep=lambda _: None,
+        )
+        assert failed == []
+        assert cleared == ["Edge03", "Edge04", "Edge04"]
+
+    def test_edge_still_down_after_two_clears_is_returned(self) -> None:
+        client = _data_plane_client({"10.0.0.3": "up", "10.0.0.4": "down"})
+        failed = _refresh_data_plane(
+            client, self._LABELS, lambda _: None, lambda _: None, sleep=lambda _: None,
+        )
+        assert failed == ["Edge04"]
+
+    def test_console_failure_does_not_stop_the_other_edges(self) -> None:
+        client = _data_plane_client({"10.0.0.3": "up", "10.0.0.4": "up"})
+        cleared: list[str] = []
+
+        def clear(label: str) -> None:
+            if label == "Edge03":
+                raise ConsoleError("The console login was refused.")
+            cleared.append(label)
+
+        failed = _refresh_data_plane(
+            client, self._LABELS, clear, lambda _: None, sleep=lambda _: None,
+        )
+        assert failed == []
+        assert cleared == ["Edge04"]
+
+
+class TestRepairEdgesClearsOmp:
+    def _edge(self, label: str, uuid: str) -> _Node:
+        return _Node("DEFINED_ON_CORE", label, f"- uuid : {uuid}\n")
+
+    def _client(self) -> MagicMock:
+        client = MagicMock()
+        client.find_vedge_certificate.side_effect = lambda uuid: {
+            "uuid": uuid, "vedgeCertificateState": "tokengenerated",
+        }
+        client.get_config_groups.return_value = [{"name": "edge_basic", "id": "g1"}]
+        client.get_config_group_variable_names.return_value = {"system_ip"}
+        client.get_bootstrap_config.return_value = "bootstrap"
+        return client
+
+    def test_clears_omp_after_two_edges_onboard(self) -> None:
+        lab = MagicMock()
+        lab.nodes.return_value = [self._edge("Edge03", _UUID_A), self._edge("Edge04", _UUID_B)]
+        refresh_path = "catalyst_sdwan_lab.tasks.repair._refresh_data_plane"
+        with (
+            patch("catalyst_sdwan_lab.tasks.repair.wait_for_edges_onboarded"),
+            patch(refresh_path, return_value=[]) as refresh,
+        ):
+            failed = _repair_edges(
+                self._client(), lab, "v4", lambda _: None, clear_omp=lambda _: None,
+            )
+        assert failed == []
+        assert refresh.call_args.args[1] == ["Edge03", "Edge04"]
+
+    def test_single_edge_skips_the_clear(self) -> None:
+        lab = MagicMock()
+        lab.nodes.return_value = [self._edge("Edge03", _UUID_A)]
+        with (
+            patch("catalyst_sdwan_lab.tasks.repair.wait_for_edges_onboarded"),
+            patch("catalyst_sdwan_lab.tasks.repair._refresh_data_plane") as refresh,
+        ):
+            _repair_edges(self._client(), lab, "v4", lambda _: None, clear_omp=lambda _: None)
+        refresh.assert_not_called()
+
+    def test_edge_with_bfd_down_is_reported_failed(self) -> None:
+        lab = MagicMock()
+        lab.nodes.return_value = [self._edge("Edge03", _UUID_A), self._edge("Edge04", _UUID_B)]
+        with (
+            patch("catalyst_sdwan_lab.tasks.repair.wait_for_edges_onboarded"),
+            patch("catalyst_sdwan_lab.tasks.repair._refresh_data_plane", return_value=["Edge04"]),
+        ):
+            failed = _repair_edges(
+                self._client(), lab, "v4", lambda _: None, clear_omp=lambda _: None,
+            )
+        assert failed == ["Edge04"]
 
 
 class TestDecommissionVedge:

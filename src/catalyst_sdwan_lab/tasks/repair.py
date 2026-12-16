@@ -13,9 +13,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
+import paramiko
 import typer
 from virl2_client.exceptions import APIError as CmlAPIError
 
+from catalyst_sdwan_lab.cml_console import ConsoleError, run_exec_command
 from catalyst_sdwan_lab.manager_client import ManagerAPIError, ManagerClient
 
 from .add import (
@@ -132,6 +134,7 @@ def run(
                 )
                 failed = _repair_edges(
                     client, lab, detect_ip_type(lab), update, rebootstrap=rebootstrap,
+                    clear_omp=_console_clear_omp(cml_host, cml_user, cml_password, lab.title),
                 )
                 update("Triggering network rediscovery...")
                 trigger_rediscovery(client)
@@ -271,6 +274,12 @@ _RUNNING_STATES = {"BOOTED", "STARTED"}
 _BOOTSTRAP_READY_STATES = {"tokengenerated", "bootstrapconfiggenerated"}
 _DECOMMISSION_POLLS = 24
 _DECOMMISSION_POLL_SECONDS = 5
+_EDGE_USER = "admin"
+_EDGE_PASSWORD = "admin"
+_DATA_PLANE_POLLS = 20
+_DATA_PLANE_POLL_SECONDS = 15
+_OMP_SETTLE_SECONDS = 30
+_CLI_ERROR_RE = re.compile(r"(?m)^% ")
 
 
 def _install_edge_bootstrap(node: Any, bootstrap: str) -> None:
@@ -382,10 +391,13 @@ def _repair_edges(
     on_status: Callable[[str], None],
     *,
     rebootstrap: bool = False,
+    clear_omp: Callable[[str], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> list[str]:
     """Rebuild every SD-WAN edge and return the labels of the ones that failed.
 
-    One failed edge does not stop the others.
+    One failed edge does not stop the others. With clear_omp, the rebuilt
+    SD-WAN edges get a fresh OMP session once all of them have onboarded.
     """
     edges = [
         node
@@ -396,6 +408,7 @@ def _repair_edges(
         log.info("No edges in the lab.")
         return []
     repaired: list[str] = []
+    repaired_labels: list[str] = []
     failed: list[str] = []
     for node in edges:
         uuid = bootstrap_uuid(node.configuration or "")
@@ -410,6 +423,7 @@ def _repair_edges(
             failed.append(node.label)
             continue
         repaired.append(uuid)
+        repaired_labels.append(node.label)
     if repaired:
         on_status(f"Waiting for edges to onboard (0/{len(repaired)})...")
         wait_for_edges_onboarded(
@@ -420,7 +434,109 @@ def _repair_edges(
                 f"Waiting for edges to onboard ({done}/{total})..."
             ),
         )
+    sdwan_labels = [label for label in repaired_labels if not label.startswith("SD-Edge")]
+    if clear_omp is not None and len(sdwan_labels) > 1:
+        failed += _refresh_data_plane(client, sdwan_labels, clear_omp, on_status, sleep=sleep)
     return failed
+
+
+def _system_ip(label: str) -> str:
+    return f"10.0.0.{_manager_number(label)}"
+
+
+def _bfd_down(client: ManagerClient, labels: list[str]) -> list[str]:
+    """Return the edges that have no BFD session yet or any session not up."""
+    down = []
+    for label in labels:
+        sessions = client.get_bfd_sessions(_system_ip(label))
+        if not sessions or any(s.get("state") != "up" for s in sessions):
+            down.append(label)
+    return down
+
+
+def _wait_for_controller(
+    client: ManagerClient, labels: list[str], sleep: Callable[[float], None],
+) -> None:
+    for _ in range(_DATA_PLANE_POLLS):
+        waiting = [
+            label for label in labels
+            if not any(
+                c.get("peer-type") == "vsmart" and c.get("state") == "up"
+                for c in client.get_control_connections(_system_ip(label))
+            )
+        ]
+        if not waiting:
+            return
+        sleep(_DATA_PLANE_POLL_SECONDS)
+    log.warning("No Controller connection yet on %s.", ", ".join(waiting))
+
+
+def _wait_for_bfd(
+    client: ManagerClient,
+    labels: list[str],
+    on_status: Callable[[str], None],
+    sleep: Callable[[float], None],
+) -> list[str]:
+    down = labels
+    for _ in range(_DATA_PLANE_POLLS):
+        down = _bfd_down(client, labels)
+        if not down:
+            return []
+        on_status(f"Waiting for BFD on {', '.join(down)}...")
+        sleep(_DATA_PLANE_POLL_SECONDS)
+    return down
+
+
+def _refresh_data_plane(
+    client: ManagerClient,
+    labels: list[str],
+    clear_omp: Callable[[str], None],
+    on_status: Callable[[str], None],
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[str]:
+    """Clear OMP on the rebuilt edges, then return the ones whose BFD stays down.
+
+    The Controller keeps a wiped edge's old TLOCs. An edge rebuilt while its
+    peer is down learns the peer's old IPsec key and keeps sending with it
+    after the peer comes back with a new one. A fresh OMP session makes the
+    edge rebuild its tunnels from the current TLOCs.
+    """
+    on_status("Waiting for the edges to reach the Controller...")
+    _wait_for_controller(client, labels, sleep)
+    sleep(_OMP_SETTLE_SECONDS)
+    targets = labels
+    for attempt in (1, 2):
+        for label in targets:
+            on_status(f"Clearing OMP on {label}...")
+            try:
+                clear_omp(label)
+                log.info("Cleared OMP on %s.", label)
+            except (ConsoleError, paramiko.SSHException, OSError) as exc:
+                log.warning("Could not clear OMP on %s: %s", label, exc)
+        targets = _wait_for_bfd(client, labels, on_status, sleep)
+        if not targets:
+            log.info("BFD is up on %s.", ", ".join(labels))
+            return []
+        if attempt == 1:
+            log.warning("BFD is still down on %s. Clearing OMP again.", ", ".join(targets))
+    for label in targets:
+        log.error("%s has BFD sessions down after clearing OMP twice.", label)
+    return targets
+
+
+def _console_clear_omp(
+    cml_host: str, cml_user: str, cml_password: str, lab_title: str,
+) -> Callable[[str], None]:
+    def clear(label: str) -> None:
+        output = run_exec_command(
+            cml_host, cml_user, cml_password, lab_title, label, "clear sdwan omp all",
+            username=_EDGE_USER, password=_EDGE_PASSWORD,
+        )
+        if _CLI_ERROR_RE.search(output):
+            raise ConsoleError(f"clear sdwan omp all was rejected: {output.strip()[-200:]}")
+
+    return clear
 
 
 def _report_failed_edges(failed: list[str]) -> None:
@@ -499,6 +615,7 @@ def run_edges(
                 check_control_plane(client, lab)
                 failed = _repair_edges(
                     client, lab, detect_ip_type(lab), update, rebootstrap=rebootstrap,
+                    clear_omp=_console_clear_omp(cml_host, cml_user, cml_password, lab.title),
                 )
                 update("Triggering network rediscovery...")
                 trigger_rediscovery(client)
@@ -519,7 +636,7 @@ def _edge_variables(label: str, number: int, ip_type: str, sdrouting: bool) -> l
             {"name": "system_ip", "value": f"10.0.0.{number}"},
             {"name": "host_name", "value": label},
             {"name": "site_id", "value": number},
-            {"name": "aaap", "value": "admin"},
+            {"name": "aaap", "value": _EDGE_PASSWORD},
         ]
         if ip_type in ("v4", "dual"):
             variables += [
@@ -544,7 +661,7 @@ def _edge_variables(label: str, number: int, ip_type: str, sdrouting: bool) -> l
         {"name": "site_id", "value": number},
         {"name": "pseudo_commit_timer", "value": 300},
         {"name": "ipv6_strict_control", "value": False},
-        {"name": "aaa_password", "value": "admin"},
+        {"name": "aaa_password", "value": _EDGE_PASSWORD},
     ]
     if ip_type in ("v4", "dual"):
         variables += [

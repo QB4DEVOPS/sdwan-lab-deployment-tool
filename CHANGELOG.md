@@ -5,6 +5,7 @@
 - Add `csdwan repair-edges <version> --lab <name>` to rebuild only the SD-WAN edges. It checks that the Validator and Controller are booted and certified and that the edge config groups exist before it touches any edge
 - Repair an edge that was wiped after it onboarded. When the chassis still has a certificate installed, `repair` and `repair-edges` decommission it so the Manager issues a new bootstrap token. The UUID stays the same. `--rebootstrap` forces that for every edge
 - One failed edge no longer stops `repair` from rebuilding the others. Failed edges are listed at the end and the command exits 1
+- After the edges onboard, `repair` and `repair-edges` run `clear sdwan omp all` on every rebuilt SD-WAN edge through the CML console server, then wait for BFD. An edge rebuilt while its peer was down kept the peer's old IPsec key and its tunnels never came up. An edge whose BFD stays down is listed as failed
 
 # Catalyst SD-WAN Lab 3.3.0 [Dec 8, 2026]
 
