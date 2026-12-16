@@ -15,6 +15,7 @@ from catalyst_sdwan_lab.tasks import backup as _backup
 from catalyst_sdwan_lab.tasks import delete as _delete
 from catalyst_sdwan_lab.tasks import deploy as _deploy
 from catalyst_sdwan_lab.tasks import images as _images
+from catalyst_sdwan_lab.tasks import repair as _repair
 from catalyst_sdwan_lab.tasks import restore as _restore
 from catalyst_sdwan_lab.tasks import setup as _setup
 from catalyst_sdwan_lab.tasks import sign as _sign
@@ -754,6 +755,75 @@ def restore(
         delete_existing=delete_existing,
         retry=retry,
         patty=patty,
+        pki=pki,  # type: ignore[arg-type]
+        proxy_ip=proxy_ip or "",
+        proxy_port=proxy_port,
+        no_proxy=no_proxy,
+    )
+
+
+@app.command()
+def repair(
+    version: Annotated[str, typer.Argument(help="SD-WAN Manager version (e.g. 20.18.2.1)")],
+    lab_name: Annotated[
+        str, typer.Option(
+            "--lab",
+            envvar="LAB_NAME",
+            help=(
+                "CML lab name. Pass it on each command. Leave LAB_NAME out of a "
+                "shared env file so two deploys can use different names"
+            ),
+        )
+    ] = ...,  # type: ignore[assignment]
+    manager_user: Annotated[
+        str, typer.Option("--manager-user", envvar="MANAGER_USER", help="Manager username",
+                          prompt="Manager username")
+    ] = "admin",
+    manager_pass: Annotated[
+        str,
+        typer.Option(
+            "--manager-pass", envvar="MANAGER_PASSWORD", help="Manager password",
+            hide_input=True, prompt="Manager password"
+        ),
+    ] = ...,  # type: ignore[assignment]
+    serial_file: Annotated[
+        Optional[Path],
+        typer.Option("--serial-file", help="Custom .viptela file (org name extracted for file)"),
+    ] = None,
+    pki: Annotated[
+        str, typer.Option("--pki", help="Certificate signing mode: enterprise or cisco")
+    ] = "enterprise",
+    proxy_ip: Annotated[
+        Optional[str],
+        typer.Option("--proxy-ip", envvar="PROXY_IP", help="HTTP proxy IP or hostname"),
+    ] = None,
+    proxy_port: Annotated[
+        str, typer.Option("--proxy-port", envvar="PROXY_PORT", help="HTTP proxy port")
+    ] = "80",
+    no_proxy: Annotated[
+        str,
+        typer.Option(
+            "--no-proxy", envvar="NO_PROXY",
+            help="Additional no-proxy entries (10.*, 172.*, 192.168.* are always excluded)",
+        ),
+    ] = "",
+) -> None:
+    """Put Manager state back on a lab whose nodes are already there."""
+    if pki not in ("enterprise", "cisco"):
+        log.error("--pki must be 'enterprise' or 'cisco', got: %s", pki)
+        raise typer.Exit(1)
+    cml_host, cml_user, cml_password = _cml_credentials()
+    _repair.run(
+        cml_host=cml_host,
+        cml_user=cml_user,
+        cml_password=cml_password,
+        manager_ip="",
+        manager_port=0,
+        manager_user=manager_user,
+        manager_password=manager_pass,
+        version=version,
+        lab_name=lab_name,
+        serial_file=serial_file or DEFAULT_SERIAL_FILE,
         pki=pki,  # type: ignore[arg-type]
         proxy_ip=proxy_ip or "",
         proxy_port=proxy_port,
