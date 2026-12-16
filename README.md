@@ -756,7 +756,7 @@ Per CML lab:
 - 20 SD-WAN Edges
 - 10 SD-Routing Edges
 
-The full topology requires at least 9 nodes and is not supported on CML Free.
+The full topology requires at least 9 nodes and is not supported on CML Free. Before `deploy`, `add`, or `restore` starts nodes, the tool checks CML's node license and stops if those nodes do not fit.
 
 PATty only publishes ports 2000-7999, and each Manager uses two of them. The per-lab maximums above need more ports than the 12 that the 7988 `--pat-port` ceiling reserves. `add` refuses a node whose port would pass 7999, so choose a lower start port if you plan to grow the lab toward those maximums.
 

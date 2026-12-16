@@ -45,6 +45,7 @@ from .utils import (
     load_certs,
     parse_version,
     require_edges_onboarded,
+    require_node_licenses,
     resolve_image,
     sha512_crypt,
     sign_device_cert,
@@ -96,6 +97,7 @@ def run_control_component(
 
     with task_progress(console) as update:
         cml = connect_cml(cml_host, cml_user, cml_password)
+        require_node_licenses(cml, count)
         update("Checking lab and images...")
         lab, manager_ip, manager_port = find_lab(cml, lab_name)
         ip_type = detect_ip_type(lab)
@@ -221,6 +223,7 @@ def run_edge(
 ) -> None:
     with task_progress(console) as update:
         cml = connect_cml(cml_host, cml_user, cml_password)
+        require_node_licenses(cml, count)
         update("Checking lab and images...")
         lab, manager_ip, manager_port = find_lab(cml, lab_name)
         ip_type = detect_ip_type(lab)
@@ -340,6 +343,7 @@ def run_sdrouting(
 ) -> None:
     with task_progress(console) as update:
         cml = connect_cml(cml_host, cml_user, cml_password)
+        require_node_licenses(cml, count)
         update("Checking lab and images...")
         lab, manager_ip, manager_port = find_lab(cml, lab_name)
         ip_type = detect_ip_type(lab)
@@ -466,6 +470,7 @@ def run_edge_manual(
 ) -> None:
     with task_progress(console) as update:
         cml = connect_cml(cml_host, cml_user, cml_password)
+        require_node_licenses(cml, count)
         update("Checking lab and images...")
         lab, _, _ = find_lab(cml, lab_name)
         ip_type = detect_ip_type(lab)
@@ -772,6 +777,7 @@ def run_managers(
     ram: int | None = None,
 ) -> None:
     cml = connect_cml(cml_host, cml_user, cml_password)
+    require_node_licenses(cml, count)
     lab, manager_host, manager_port = find_lab(cml, lab_name)
 
     with task_progress(console, initial="Setting up Cluster switch...") as update:

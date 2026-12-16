@@ -2,13 +2,16 @@ from unittest.mock import MagicMock
 
 import pytest
 from jinja2 import Environment, FileSystemLoader
+from typer import Exit
 
 from catalyst_sdwan_lab.tasks.utils import (
     CML_DEPLOY_TEMPLATES_DIR,
     PatPortError,
     _normalize_version,
     collect_control_components,
+    licensed_nodes_in_topology,
     node_config_text,
+    require_node_licenses,
     resolve_pat_port,
 )
 
@@ -139,3 +142,37 @@ class TestResolvePatPort:
         for port in (1, 100, 8443, 65530):
             with pytest.raises(PatPortError):
                 resolve_pat_port(port, None)
+
+
+_TOPOLOGY = """
+nodes:
+  - label: Manager01
+    node_definition: cat-sdwan-manager
+  - label: VPN0
+    node_definition: unmanaged_switch
+  - label: External
+    node_definition: external_connector
+  - label: Gateway
+    node_definition: iol-xe
+"""
+
+
+def test_licensed_nodes_skip_exempt_definitions() -> None:
+    assert licensed_nodes_in_topology(_TOPOLOGY) == 2
+
+
+def _cml_with_quota(quota: int, started: int) -> MagicMock:
+    cml = MagicMock()
+    cml.get_diagnostics.return_value = {
+        "licensing": {"quota": quota, "started": started}
+    }
+    return cml
+
+
+def test_require_node_licenses_rejects_a_lab_over_the_quota() -> None:
+    with pytest.raises(Exit):
+        require_node_licenses(_cml_with_quota(21, 16), 6)
+
+
+def test_require_node_licenses_allows_a_lab_that_fits() -> None:
+    require_node_licenses(_cml_with_quota(21, 0), 6)

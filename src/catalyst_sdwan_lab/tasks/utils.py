@@ -27,6 +27,7 @@ from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn
 from virl2_client import ClientLibrary
 from virl2_client.exceptions import APIError
 from virl2_client.models.lab import Lab
+from virl2_client.virl2_client import DiagnosticsCategory
 
 from catalyst_sdwan_lab.manager_client import ManagerAPIError, ManagerClient
 
@@ -57,6 +58,59 @@ SDWAN_ALL_NODE_DEFS: tuple[str, ...] = (
 
 
 MIN_CML_VERSION = (2, 9)
+
+
+# CML does not charge a node license for these. The licensing diagnostics call
+# them exempt: external connector and unmanaged switch.
+_EXEMPT_NODE_DEFINITIONS = frozenset({"external_connector", "unmanaged_switch"})
+
+
+def licensed_nodes_in_topology(topology: str) -> int:
+    """Count nodes in a CML topology that consume a node license."""
+    loaded = yaml.safe_load(topology) or {}
+    nodes = loaded.get("nodes") or []
+    return sum(
+        1
+        for node in nodes
+        if isinstance(node, dict)
+        and node.get("node_definition") not in _EXEMPT_NODE_DEFINITIONS
+    )
+
+
+def require_node_licenses(cml: ClientLibrary, needed: int) -> None:
+    """Stop before starting nodes the CML license cannot hold.
+
+    ``needed`` is the number of licensed nodes this action will start.
+    A missing quota is left alone so an older controller that does not
+    report one still proceeds.
+    """
+    if needed <= 0:
+        return
+    payload = cml.get_diagnostics(DiagnosticsCategory.LICENSING)
+    licensing = payload.get("licensing") or {}
+    quota = licensing.get("quota")
+    if licensing.get("error") or not isinstance(quota, int):
+        log.warning("CML did not report a node license quota. Continuing.")
+        return
+    started = int(licensing.get("started") or 0)
+    free = quota - started
+    if needed > free:
+        log.error(
+            "Need %d licensed nodes and CML has %d free (%d started of %d). "
+            "External connectors and unmanaged switches do not use a node license.",
+            needed,
+            max(free, 0),
+            started,
+            quota,
+        )
+        raise typer.Exit(1)
+    log.info(
+        "Node licenses: need %d, %d free (%d started of %d).",
+        needed,
+        free,
+        started,
+        quota,
+    )
 
 
 def connect_cml(cml_host: str, cml_user: str, cml_password: str) -> ClientLibrary:

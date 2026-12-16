@@ -39,10 +39,12 @@ from .utils import (
     connect_cml,
     console,
     extract_org_name,
+    licensed_nodes_in_topology,
     load_certs,
     manager_connection_lost,
     onboard_control_components,
     parse_version,
+    require_node_licenses,
     resolve_image,
     sha512_crypt,
     task_progress,
@@ -547,6 +549,7 @@ def _create_lab(
         validator_ram=validator_ram,
     )
 
+    require_node_licenses(cml, licensed_nodes_in_topology(topology))
     log.info("Importing lab '%s' to CML...", lab_name)
     lab = cml.import_lab(topology, lab_name)
     _present_lab(

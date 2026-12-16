@@ -38,10 +38,12 @@ from .utils import (
     enroll_cluster_manager,
     ensure_cluster_ip_configured,
     extract_org_name,
+    licensed_nodes_in_topology,
     load_certs,
     onboard_control_components,
     parse_version,
     require_edges_onboarded,
+    require_node_licenses,
     resolve_image,
     run_sastre_task,
     sha512_crypt,
@@ -136,6 +138,7 @@ def run(
                     control_version, edge_version, cml,
                 )
                 topology_yaml = dump_topology(topology)
+                require_node_licenses(cml, licensed_nodes_in_topology(topology_yaml))
                 update("Importing lab into CML...")
                 lab = cml.import_lab(topology_yaml)
 
