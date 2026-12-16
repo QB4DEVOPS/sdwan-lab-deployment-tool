@@ -41,13 +41,13 @@ from .utils import (
     load_certs,
     onboard_control_components,
     parse_version,
+    require_edges_onboarded,
     resolve_image,
     run_sastre_task,
     sha512_crypt,
     task_progress,
     topology_nodes,
     trigger_rediscovery,
-    wait_for_edges_onboarded,
     wait_for_manager,
 )
 
@@ -221,7 +221,7 @@ def run(
                 if edge_uuids:
                     total_edges = len(edge_uuids)
                     update(f"Waiting for edges to onboard... (0/{total_edges})")
-                    wait_for_edges_onboarded(
+                    require_edges_onboarded(
                         client,
                         edge_uuids,
                         on_progress=lambda done, total: update(

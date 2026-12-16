@@ -27,7 +27,12 @@ from catalyst_sdwan_lab.tasks.add import (
     _wait_for_controllers_ready,
     _wait_for_csrs,
 )
-from catalyst_sdwan_lab.tasks.utils import detect_ip_type, find_lab, wait_for_edges_onboarded
+from catalyst_sdwan_lab.tasks.utils import (
+    detect_ip_type,
+    find_lab,
+    require_edges_onboarded,
+    wait_for_edges_onboarded,
+)
 
 
 def _make_node(label: str, configuration: str = "", node_definition: str = "") -> MagicMock:
@@ -477,28 +482,48 @@ class TestWaitForEdgesOnboarded:
         client = self._make_client([
             {"uuid": "uuid-1", "certInstallStatus": "Installed", "reachability": "reachable"},
         ])
-        wait_for_edges_onboarded(client, ["uuid-1"], timeout=10)
+        assert wait_for_edges_onboarded(client, ["uuid-1"], timeout=10) == set()
         client.get_vedges.assert_called_once()
 
     def test_requires_both_installed_and_reachable(self) -> None:
         client = self._make_client([
             {"uuid": "uuid-1", "certInstallStatus": "Installed", "reachability": "unreachable"},
         ])
-        with pytest.raises(Exit):
-            wait_for_edges_onboarded(client, ["uuid-1"], timeout=-1)
+        assert wait_for_edges_onboarded(client, ["uuid-1"], timeout=-1) == {"uuid-1"}
 
     def test_ignores_other_uuids(self) -> None:
         client = self._make_client([
             {"uuid": "uuid-1", "certInstallStatus": "Installed", "reachability": "reachable"},
             {"uuid": "uuid-2", "certInstallStatus": None, "reachability": "unreachable"},
         ])
-        wait_for_edges_onboarded(client, ["uuid-1"], timeout=10)
+        assert wait_for_edges_onboarded(client, ["uuid-1"], timeout=10) == set()
         client.get_vedges.assert_called_once()
 
-    def test_exits_on_timeout(self) -> None:
+    def test_returns_pending_uuids_on_timeout(self) -> None:
+        client = self._make_client([])
+        assert wait_for_edges_onboarded(client, ["uuid-1"], timeout=-1) == {"uuid-1"}
+
+    def test_returns_only_the_edges_that_did_not_onboard(self) -> None:
+        client = self._make_client([
+            {"uuid": "uuid-1", "certInstallStatus": "Installed", "reachability": "reachable"},
+            {"uuid": "uuid-2", "certInstallStatus": None, "reachability": "reachable"},
+        ])
+        _, clock, sleep = self._clock()
+        pending = wait_for_edges_onboarded(
+            client, ["uuid-1", "uuid-2"], timeout=15, clock=clock, sleep=sleep,
+        )
+        assert pending == {"uuid-2"}
+
+    def test_require_exits_when_an_edge_did_not_onboard(self) -> None:
         client = self._make_client([])
         with pytest.raises(Exit):
-            wait_for_edges_onboarded(client, ["uuid-1"], timeout=-1)
+            require_edges_onboarded(client, ["uuid-1"], timeout=-1)
+
+    def test_require_returns_when_every_edge_onboarded(self) -> None:
+        client = self._make_client([
+            {"uuid": "uuid-1", "certInstallStatus": "Installed", "reachability": "reachable"},
+        ])
+        require_edges_onboarded(client, ["uuid-1"], timeout=10)
 
     @staticmethod
     def _clock() -> tuple[list[float], Callable[[], float], Callable[[float], None]]:
@@ -525,33 +550,38 @@ class TestWaitForEdgesOnboarded:
         client = MagicMock()
         client.get_vedges.side_effect = [stuck] * 3 + [csr] * 3 + [done]
         now, clock, sleep = self._clock()
-        wait_for_edges_onboarded(client, ["uuid-1"], timeout=35, clock=clock, sleep=sleep)
+        pending = wait_for_edges_onboarded(
+            client, ["uuid-1"], timeout=35, clock=clock, sleep=sleep,
+        )
+        assert pending == set()
         assert now[0] == 60
         assert client.get_vedges.call_count == 7
 
-    def test_exits_when_no_edge_changes_state(self) -> None:
+    def test_gives_up_when_no_edge_changes_state(self) -> None:
         client = self._make_client(self._edge("csrgenerated", "reachable"))
         now, clock, sleep = self._clock()
-        with pytest.raises(Exit):
-            wait_for_edges_onboarded(client, ["uuid-1"], timeout=35, clock=clock, sleep=sleep)
+        pending = wait_for_edges_onboarded(
+            client, ["uuid-1"], timeout=35, clock=clock, sleep=sleep,
+        )
+        assert pending == {"uuid-1"}
         assert now[0] == 40
 
-    def test_exits_at_the_per_edge_limit_even_while_edges_change(self) -> None:
+    def test_gives_up_at_the_per_edge_limit_even_while_edges_change(self) -> None:
         up = self._edge("csrgenerated", "reachable")
         down = self._edge("csrgenerated", "unreachable")
         client = MagicMock()
         client.get_vedges.side_effect = [up, down] * 50
         now, clock, sleep = self._clock()
-        with pytest.raises(Exit):
-            wait_for_edges_onboarded(
-                client, ["uuid-1"], timeout=35, per_edge=40, clock=clock, sleep=sleep,
-            )
+        pending = wait_for_edges_onboarded(
+            client, ["uuid-1"], timeout=35, per_edge=40, clock=clock, sleep=sleep,
+        )
+        assert pending == {"uuid-1"}
         assert now[0] == 80
 
     def test_timeout_error_names_each_edge_and_its_state(self, caplog) -> None:
         client = self._make_client(self._edge("csrgenerated", "reachable"))
         _, clock, sleep = self._clock()
-        with caplog.at_level("ERROR"), pytest.raises(Exit):
+        with caplog.at_level("ERROR"):
             wait_for_edges_onboarded(client, ["uuid-1"], timeout=15, clock=clock, sleep=sleep)
         assert "no edge changed state for 15 s" in caplog.text
         assert "uuid-1 (csrgenerated, reachable)" in caplog.text

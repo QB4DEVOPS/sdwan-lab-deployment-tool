@@ -44,12 +44,12 @@ from .utils import (
     find_lab,
     load_certs,
     parse_version,
+    require_edges_onboarded,
     resolve_image,
     sha512_crypt,
     sign_device_cert,
     task_progress,
     trigger_rediscovery,
-    wait_for_edges_onboarded,
     wait_for_manager,
 )
 
@@ -307,7 +307,7 @@ def run_edge(
                 node.wait_until_converged()
 
             update(f"Waiting for edges to onboard (0/{count})...")
-            wait_for_edges_onboarded(
+            require_edges_onboarded(
                 client,
                 uuids,
                 timeout=_BOOT_TIMEOUT,
@@ -434,7 +434,7 @@ def run_sdrouting(
                     node.wait_until_converged()
 
             update(f"Waiting for SD-Routing edges to onboard (0/{count})...")
-            wait_for_edges_onboarded(
+            require_edges_onboarded(
                 client,
                 uuids,
                 timeout=_BOOT_TIMEOUT,

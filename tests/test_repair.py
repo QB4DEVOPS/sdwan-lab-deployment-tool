@@ -13,9 +13,12 @@ from catalyst_sdwan_lab.tasks.repair import (
     _repair_edges,
     check_control_plane,
 )
+from catalyst_sdwan_lab.tasks.utils import wait_for_edges_onboarded
 
 _UUID_A = "C8K-AAAA"
 _UUID_B = "C8K-BBBB"
+_UUID_C = "C8K-CCCC"
+_REFRESH = "catalyst_sdwan_lab.tasks.repair._refresh_data_plane"
 
 
 class _Node:
@@ -365,6 +368,56 @@ class TestRepairEdgesClearsOmp:
                 self._client(), lab, "v4", lambda _: None, clear_omp=lambda _: None,
             )
         assert failed == ["Edge04"]
+
+    def test_stuck_edge_is_failed_and_the_others_get_the_clear(self) -> None:
+        lab = MagicMock()
+        lab.nodes.return_value = [
+            self._edge("Edge03", _UUID_A),
+            self._edge("Edge04", _UUID_B),
+            self._edge("Edge05", _UUID_C),
+        ]
+        with (
+            patch(
+                "catalyst_sdwan_lab.tasks.repair.wait_for_edges_onboarded",
+                return_value={_UUID_B},
+            ),
+            patch(_REFRESH, return_value=[]) as refresh,
+        ):
+            failed = _repair_edges(
+                self._client(), lab, "v4", lambda _: None, clear_omp=lambda _: None,
+            )
+        assert failed == ["Edge04"]
+        assert refresh.call_args.args[1] == ["Edge03", "Edge05"]
+
+    def test_all_edges_stuck_are_failed_without_a_clear(self) -> None:
+        lab = MagicMock()
+        lab.nodes.return_value = [self._edge("Edge03", _UUID_A), self._edge("Edge04", _UUID_B)]
+        client = self._client()
+        client.get_vedges.return_value = []
+
+        def wait_no_time(client: MagicMock, uuids: list[str], **_: object) -> set[str]:
+            return wait_for_edges_onboarded(client, uuids, timeout=-1)
+
+        with (
+            patch("catalyst_sdwan_lab.tasks.repair.wait_for_edges_onboarded", wait_no_time),
+            patch("catalyst_sdwan_lab.tasks.repair._refresh_data_plane") as refresh,
+        ):
+            failed = _repair_edges(client, lab, "v4", lambda _: None, clear_omp=lambda _: None)
+        assert failed == ["Edge03", "Edge04"]
+        refresh.assert_not_called()
+
+    def test_all_edges_onboarded_changes_nothing(self) -> None:
+        lab = MagicMock()
+        lab.nodes.return_value = [self._edge("Edge03", _UUID_A), self._edge("Edge04", _UUID_B)]
+        with (
+            patch("catalyst_sdwan_lab.tasks.repair.wait_for_edges_onboarded", return_value=set()),
+            patch(_REFRESH, return_value=[]) as refresh,
+        ):
+            failed = _repair_edges(
+                self._client(), lab, "v4", lambda _: None, clear_omp=lambda _: None,
+            )
+        assert failed == []
+        assert refresh.call_args.args[1] == ["Edge03", "Edge04"]
 
 
 class TestDecommissionVedge:

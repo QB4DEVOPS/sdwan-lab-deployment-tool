@@ -413,13 +413,14 @@ def wait_for_edges_onboarded(
     on_progress: Callable[[int, int], None] | None = None,
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
-) -> None:
+) -> set[str]:
     """Wait until every edge has its certificate installed and is reachable.
 
     The Manager signs edge certificates one at a time, so a large batch can take
     longer than ``timeout``. Any edge changing state pushes the deadline out by
-    ``timeout``; the wait fails only after ``timeout`` seconds without a change, or
-    after ``timeout`` plus ``per_edge`` seconds for each edge in total.
+    ``timeout``; the wait gives up only after ``timeout`` seconds without a change,
+    or after ``timeout`` plus ``per_edge`` seconds for each edge in total. Returns
+    the UUIDs that had not onboarded by then.
     """
     pending = set(uuids)
     total = len(uuids)
@@ -460,6 +461,12 @@ def wait_for_edges_onboarded(
                 for uuid in sorted(pending)
             ),
         )
+    return pending
+
+
+def require_edges_onboarded(client: ManagerClient, uuids: list[str], **kwargs: Any) -> None:
+    """Like wait_for_edges_onboarded, but exit 1 when any edge did not onboard."""
+    if wait_for_edges_onboarded(client, uuids, **kwargs):
         raise typer.Exit(1)
 
 VALIDATOR_FQDN = "validator.sdwan.local"

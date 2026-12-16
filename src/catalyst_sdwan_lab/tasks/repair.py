@@ -439,7 +439,7 @@ def _repair_edges(
         repaired_labels.append(node.label)
     if repaired:
         on_status(f"Waiting for edges to onboard (0/{len(repaired)})...")
-        wait_for_edges_onboarded(
+        stuck = wait_for_edges_onboarded(
             client,
             repaired,
             timeout=_BOOT_TIMEOUT,
@@ -447,6 +447,11 @@ def _repair_edges(
                 f"Waiting for edges to onboard ({done}/{total})..."
             ),
         )
+        for uuid, label in zip(repaired, list(repaired_labels)):
+            if uuid in stuck:
+                log.error("%s was not repaired: it did not onboard.", label)
+                failed.append(label)
+                repaired_labels.remove(label)
     sdwan_labels = [label for label in repaired_labels if not label.startswith("SD-Edge")]
     if clear_omp is not None and len(sdwan_labels) > 1:
         failed += _refresh_data_plane(client, sdwan_labels, clear_omp, on_status, sleep=sleep)
