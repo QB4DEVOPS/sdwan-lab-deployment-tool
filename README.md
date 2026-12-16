@@ -513,7 +513,7 @@ Repair does this, in order:
 4. Uploads the serial file.
 5. Imports the basic configuration. On Manager 20.18 or later it applies controller network settings. On older versions it imports the controller templates and attaches them.
 6. Restores the Validator addresses on the Gateway DNS.
-7. Rebuilds each SD-WAN and SD-Routing edge from its config group, writes that bootstrap onto the node, restarts the node, and waits for it to onboard. Manual C8000v routers are left as they are.
+7. Rebuilds each SD-WAN and SD-Routing edge. This is the same step as [`repair-edges`](#repair-edges). Manual C8000v routers are left as they are.
 8. Triggers network rediscovery.
 
 ```
@@ -538,11 +538,54 @@ csdwan repair [OPTIONS] <version>
 | `--proxy-ip` | `PROXY_IP` | HTTP proxy hostname or IP for Manager's outbound connections |
 | `--proxy-port` | `PROXY_PORT` | HTTP proxy port (default: `80`) |
 | `--no-proxy` | `NO_PROXY` | Additional no-proxy entries; RFC1918 ranges are always excluded |
+| `--rebootstrap` | | Decommission every SD-WAN edge chassis for a new bootstrap token, even one the Manager already shows as ready. Without it, only a chassis that still has a certificate installed is decommissioned |
 
 **Example:**
 
 ```sh
 csdwan repair 20.18.2.1 --lab sdwan-20edge --pki enterprise
+```
+
+---
+
+### `repair-edges`
+
+Rebuilds only the SD-WAN and SD-Routing edges. Use it when the control plane is fine and one or more edges were wiped in CML. It does not create or delete nodes. Manual C8000v routers are left as they are.
+
+Before it touches any edge, it checks the control plane and exits if any check fails:
+
+- Every Validator and Controller node is `BOOTED` in CML.
+- The Manager lists a Validator and a Controller with a certificate installed.
+- The config group each edge uses exists: `edge_basic`, or `sdrouting_basic` for an `SD-Edge`.
+
+For each edge it then does this, in order:
+
+1. Reads the chassis UUID from the bootstrap stored on the CML node. A wipe keeps that file.
+2. Reads the chassis certificate state on the Manager. The Manager issues a bootstrap only while the chassis is Token Generated or Bootstrap Config Generated. An edge wiped after it onboarded is still Certificate Installed, and the token in its stored file is spent. That chassis is decommissioned (**Decommission WAN Edge**). The Manager keeps the UUID, drops the old certificate, and issues a new token.
+3. Associates the config group, sets the edge's variables, and deploys the group. Decommissioning clears that association.
+4. Fetches the new bootstrap. The `uuid`, `org`, and `vbond` stay the same. The `otp` is new.
+5. Stops the edge if it is running, wipes it, writes the bootstrap, and starts it. CML accepts that write only while the node is wiped.
+
+One failed edge does not stop the others. When every edge has been tried, the command waits for the repaired ones to onboard, triggers rediscovery, lists any edge that failed, and exits 1 if one did.
+
+This is for a virtual edge whose chassis is still on the WAN Edge list. A replaced (RMA) router is a new chassis and is not handled here.
+
+```
+csdwan repair-edges [OPTIONS] <version>
+```
+
+| Option | Env var | Description |
+|---|---|---|
+| `--lab` | `LAB_NAME` | CML lab name |
+| `--manager-user` | `MANAGER_USER` | Manager username (default: `admin`) |
+| `--manager-pass` | `MANAGER_PASSWORD` | Manager password |
+| `--rebootstrap` | | Decommission every edge chassis for a new token, even one the Manager already shows as ready |
+
+**Example:**
+
+```sh
+csdwan repair-edges 20.18.2.1 --lab sdwan-2edge
+csdwan repair-edges 20.18.2.1 --lab sdwan-2edge --rebootstrap
 ```
 
 ---

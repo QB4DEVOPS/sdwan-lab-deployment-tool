@@ -2,16 +2,19 @@
 
 A wipe restores day-0 config and drops the cluster membership, certificates,
 serial file, config groups, Gateway DNS additions, and edge bootstraps.
-Repair replays those steps. It does not create or delete nodes.
+Repair replays those steps. It does not create or delete nodes. run_edges
+rebuilds only the edges on a Manager whose control plane is already up.
 """
 
 import logging
 import re
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
 import typer
+from virl2_client.exceptions import APIError as CmlAPIError
 
 from catalyst_sdwan_lab.manager_client import ManagerAPIError, ManagerClient
 
@@ -68,6 +71,7 @@ def run(
     proxy_ip: str = "",
     proxy_port: str = "80",
     no_proxy: str = "",
+    rebootstrap: bool = False,
 ) -> None:
     if manager_password == "admin":
         log.error("Cannot use default credentials. Update Manager password and try again.")
@@ -126,7 +130,9 @@ def run(
                 _restore_gateway_dns(
                     cml_host, cml_user, cml_password, lab, lab_name,
                 )
-                _repair_edges(client, lab, detect_ip_type(lab), update)
+                failed = _repair_edges(
+                    client, lab, detect_ip_type(lab), update, rebootstrap=rebootstrap,
+                )
                 update("Triggering network rediscovery...")
                 trigger_rediscovery(client)
             except ManagerAPIError as exc:
@@ -136,6 +142,7 @@ def run(
                 client.logout()
         finally:
             cml.logout()
+    _report_failed_edges(failed)
     console.print(f"[green]Repair complete.[/green] Lab '{lab_name}'.")
 
 
@@ -260,9 +267,126 @@ def _restore_gateway_dns(
     _update_gateway_dns(cml_host, cml_user, cml_password, lab, lab_name, ips)
 
 
-def _repair_edges(
-    client: ManagerClient, lab: Any, ip_type: str, on_status: Callable[[str], None],
+_RUNNING_STATES = {"BOOTED", "STARTED"}
+_BOOTSTRAP_READY_STATES = {"tokengenerated", "bootstrapconfiggenerated"}
+_DECOMMISSION_POLLS = 24
+_DECOMMISSION_POLL_SECONDS = 5
+
+
+def _install_edge_bootstrap(node: Any, bootstrap: str) -> None:
+    """Wipe the node, write the bootstrap, then start it.
+
+    CML accepts a configuration change only while the node is DEFINED_ON_CORE.
+    STOPPED still has the old disk and rejects the write. A wiped boot is also
+    the boot that reads the new cloud-init.
+    """
+    state = node.state
+    if state in _RUNNING_STATES:
+        node.stop(wait=True)
+        state = "STOPPED"
+    if state != "DEFINED_ON_CORE":
+        node.wipe(wait=True)
+    node.configuration = bootstrap
+    node.start()
+    node.wait_until_converged()
+
+
+class EdgeRepairError(Exception):
+    pass
+
+
+def _certificate_state(client: ManagerClient, uuid: str) -> str | None:
+    device = client.find_vedge_certificate(uuid)
+    if device is None:
+        return None
+    return str(device.get("vedgeCertificateState", "")).lower()
+
+
+def _ensure_bootstrap_ready(
+    client: ManagerClient,
+    uuid: str,
+    label: str,
+    *,
+    force: bool = False,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> None:
+    """Make sure the Manager will issue a bootstrap for this chassis.
+
+    The Manager refuses a bootstrap unless the chassis is Token Generated or
+    Bootstrap Config Generated. An edge wiped after it onboarded is still
+    certinstalled, so its chassis is decommissioned to get a new token.
+    """
+    state = _certificate_state(client, uuid)
+    if state is None:
+        raise EdgeRepairError(f"{label} ({uuid}) is not on the WAN Edge list.")
+    if state in _BOOTSTRAP_READY_STATES and not force:
+        return
+    log.info(
+        "Decommissioning %s (%s, %s) so the Manager issues a new bootstrap token.",
+        label, uuid, state or "no state",
+    )
+    client.decommission_vedge(uuid)
+    for _ in range(_DECOMMISSION_POLLS):
+        state = _certificate_state(client, uuid)
+        if state in _BOOTSTRAP_READY_STATES:
+            log.info("%s has a new bootstrap token.", label)
+            return
+        sleep(_DECOMMISSION_POLL_SECONDS)
+    raise EdgeRepairError(
+        f"{label} is {state or 'missing'} after decommission. "
+        "The Manager did not issue a bootstrap token."
+    )
+
+
+def _repair_edge(
+    client: ManagerClient,
+    node: Any,
+    uuid: str,
+    ip_type: str,
+    on_status: Callable[[str], None],
+    *,
+    rebootstrap: bool,
+) -> None:
+    on_status(f"Checking the bootstrap token for {node.label}...")
+    _ensure_bootstrap_ready(client, uuid, node.label, force=rebootstrap)
+    on_status(f"Rebuilding bootstrap for {node.label}...")
+    sdrouting = node.label.startswith("SD-Edge")
+    group_name = "sdrouting_basic" if sdrouting else "edge_basic"
+    group_id = _get_config_group_id(client, group_name)
+    allowed = client.get_config_group_variable_names(group_id)
+    number = _manager_number(node.label)
+    variables = _edge_variables(node.label, number, ip_type, sdrouting)
+    variables = _drop_unsupported_variables(variables, allowed)
+    client.associate_config_group(group_id, [uuid])
+    if sdrouting:
+        client.set_config_group_variables(
+            group_id, [{"device-id": uuid, "variables": variables}], solution="sd-routing",
+        )
+    else:
+        client.set_config_group_variables(
+            group_id, [{"device-id": uuid, "variables": variables}],
+        )
+    task_id = client.deploy_config_group(group_id, [uuid])
+    client.wait_for_task(task_id)
+    bootstrap = client.get_bootstrap_config(
+        uuid, wanif="GigabitEthernet1" if sdrouting else None,
+    )
+    on_status(f"Wiping {node.label} and installing its bootstrap...")
+    _install_edge_bootstrap(node, bootstrap)
+
+
+def _repair_edges(
+    client: ManagerClient,
+    lab: Any,
+    ip_type: str,
+    on_status: Callable[[str], None],
+    *,
+    rebootstrap: bool = False,
+) -> list[str]:
+    """Rebuild every SD-WAN edge and return the labels of the ones that failed.
+
+    One failed edge does not stop the others.
+    """
     edges = [
         node
         for node in lab.nodes()
@@ -270,40 +394,21 @@ def _repair_edges(
     ]
     if not edges:
         log.info("No edges in the lab.")
-        return
+        return []
     repaired: list[str] = []
+    failed: list[str] = []
     for node in edges:
         uuid = bootstrap_uuid(node.configuration or "")
         if uuid is None:
             log.error("%s has no UUID in its bootstrap. Skipping it.", node.label)
+            failed.append(node.label)
             continue
-        on_status(f"Rebuilding bootstrap for {node.label}...")
-        sdrouting = node.label.startswith("SD-Edge")
-        group_name = "sdrouting_basic" if sdrouting else "edge_basic"
-        group_id = _get_config_group_id(client, group_name)
-        allowed = client.get_config_group_variable_names(group_id)
-        number = _manager_number(node.label)
-        variables = _edge_variables(node.label, number, ip_type, sdrouting)
-        variables = _drop_unsupported_variables(variables, allowed)
-        client.associate_config_group(group_id, [uuid])
-        if sdrouting:
-            client.set_config_group_variables(
-                group_id, [{"device-id": uuid, "variables": variables}], solution="sd-routing",
-            )
-        else:
-            client.set_config_group_variables(
-                group_id, [{"device-id": uuid, "variables": variables}],
-            )
-        task_id = client.deploy_config_group(group_id, [uuid])
-        client.wait_for_task(task_id)
-        bootstrap = client.get_bootstrap_config(
-            uuid, wanif="GigabitEthernet1" if sdrouting else None,
-        )
-        on_status(f"Restarting {node.label}...")
-        node.stop()
-        node.configuration = bootstrap
-        node.start()
-        node.wait_until_converged()
+        try:
+            _repair_edge(client, node, uuid, ip_type, on_status, rebootstrap=rebootstrap)
+        except (EdgeRepairError, ManagerAPIError, CmlAPIError, RuntimeError) as exc:
+            log.error("%s was not repaired: %s", node.label, exc)
+            failed.append(node.label)
+            continue
         repaired.append(uuid)
     if repaired:
         on_status(f"Waiting for edges to onboard (0/{len(repaired)})...")
@@ -315,6 +420,97 @@ def _repair_edges(
                 f"Waiting for edges to onboard ({done}/{total})..."
             ),
         )
+    return failed
+
+
+def _report_failed_edges(failed: list[str]) -> None:
+    if failed:
+        log.error("These edges were not repaired: %s", ", ".join(failed))
+        raise typer.Exit(1)
+
+
+def check_control_plane(client: ManagerClient, lab: Any) -> None:
+    """Exit before any edge is touched unless the control plane is up.
+
+    Validator and Controller nodes have to be BOOTED in CML, the Manager has to
+    list a Validator and a Controller with certificates installed, and the
+    config groups the edges use have to exist.
+    """
+    nodes = list(lab.nodes())
+    problems: list[str] = []
+    for definition, name in (
+        ("cat-sdwan-validator", "Validator"),
+        ("cat-sdwan-controller", "Controller"),
+    ):
+        found = [node for node in nodes if node.node_definition == definition]
+        if not found:
+            problems.append(f"no {name} node in the lab")
+        for node in found:
+            if node.state != "BOOTED":
+                problems.append(f"{node.label} is {node.state} in CML")
+    controllers = client.get_controllers()
+    for device_type, name in (("vbond", "Validator"), ("vsmart", "Controller")):
+        certified = [
+            device for device in controllers
+            if device.get("deviceType") == device_type
+            and device.get("certInstallStatus") == "Installed"
+        ]
+        if not certified:
+            problems.append(f"the Manager has no {name} with a certificate installed")
+    edge_labels = [node.label for node in nodes if node.node_definition == "cat-sdwan-edge"]
+    needed = {
+        "sdrouting_basic" if label.startswith("SD-Edge") else "edge_basic"
+        for label in edge_labels
+    }
+    groups = {group.get("name") for group in client.get_config_groups()}
+    for name in sorted(needed - groups):
+        problems.append(f"config group {name} is missing")
+    if problems:
+        for problem in problems:
+            log.error("Control plane not ready: %s.", problem)
+        log.error("Run csdwan repair to restore the control plane first. No edge was touched.")
+        raise typer.Exit(1)
+
+
+def run_edges(
+    cml_host: str,
+    cml_user: str,
+    cml_password: str,
+    manager_user: str,
+    manager_password: str,
+    version: str,
+    lab_name: str,
+    rebootstrap: bool = False,
+) -> None:
+    if manager_password == "admin":
+        log.error("Cannot use default credentials. Update Manager password and try again.")
+        raise typer.Exit(1)
+    with task_progress(console) as update:
+        cml = connect_cml(cml_host, cml_user, cml_password)
+        try:
+            update("Locating lab...")
+            lab, manager_host, port = find_lab(cml, lab_name)
+            update("Waiting for SD-WAN Manager...")
+            client = wait_for_manager(
+                manager_host, port, manager_user, manager_password, version, on_status=update,
+            )
+            try:
+                update("Checking the control plane...")
+                check_control_plane(client, lab)
+                failed = _repair_edges(
+                    client, lab, detect_ip_type(lab), update, rebootstrap=rebootstrap,
+                )
+                update("Triggering network rediscovery...")
+                trigger_rediscovery(client)
+            except ManagerAPIError as exc:
+                log.error("%s", exc)
+                raise typer.Exit(1)
+            finally:
+                client.logout()
+        finally:
+            cml.logout()
+    _report_failed_edges(failed)
+    console.print(f"[green]Edge repair complete.[/green] Lab '{lab_name}'.")
 
 
 def _edge_variables(label: str, number: int, ip_type: str, sdrouting: bool) -> list[dict[str, Any]]:

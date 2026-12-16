@@ -762,6 +762,13 @@ def restore(
     )
 
 
+_REBOOTSTRAP_HELP = (
+    "Decommission every SD-WAN edge chassis so the Manager issues a new bootstrap "
+    "token, even one it already shows as ready. Without this flag, a chassis that "
+    "still has a certificate installed is decommissioned automatically"
+)
+
+
 @app.command()
 def repair(
     version: Annotated[str, typer.Argument(help="SD-WAN Manager version (e.g. 20.18.2.1)")],
@@ -807,6 +814,7 @@ def repair(
             help="Additional no-proxy entries (10.*, 172.*, 192.168.* are always excluded)",
         ),
     ] = "",
+    rebootstrap: Annotated[bool, typer.Option("--rebootstrap", help=_REBOOTSTRAP_HELP)] = False,
 ) -> None:
     """Put Manager state back on a lab whose nodes are already there."""
     if pki not in ("enterprise", "cisco"):
@@ -828,6 +836,47 @@ def repair(
         proxy_ip=proxy_ip or "",
         proxy_port=proxy_port,
         no_proxy=no_proxy,
+        rebootstrap=rebootstrap,
+    )
+
+
+@app.command(name="repair-edges")
+def repair_edges(
+    version: Annotated[str, typer.Argument(help="SD-WAN Manager version (e.g. 20.18.2.1)")],
+    lab_name: Annotated[
+        str, typer.Option(
+            "--lab",
+            envvar="LAB_NAME",
+            help=(
+                "CML lab name. Pass it on each command. Leave LAB_NAME out of a "
+                "shared env file so two deploys can use different names"
+            ),
+        )
+    ] = ...,  # type: ignore[assignment]
+    manager_user: Annotated[
+        str, typer.Option("--manager-user", envvar="MANAGER_USER", help="Manager username",
+                          prompt="Manager username")
+    ] = "admin",
+    manager_pass: Annotated[
+        str,
+        typer.Option(
+            "--manager-pass", envvar="MANAGER_PASSWORD", help="Manager password",
+            hide_input=True, prompt="Manager password"
+        ),
+    ] = ...,  # type: ignore[assignment]
+    rebootstrap: Annotated[bool, typer.Option("--rebootstrap", help=_REBOOTSTRAP_HELP)] = False,
+) -> None:
+    """Rebuild only the SD-WAN edges. The control plane has to be up already."""
+    cml_host, cml_user, cml_password = _cml_credentials()
+    _repair.run_edges(
+        cml_host=cml_host,
+        cml_user=cml_user,
+        cml_password=cml_password,
+        manager_user=manager_user,
+        manager_password=manager_pass,
+        version=version,
+        lab_name=lab_name,
+        rebootstrap=rebootstrap,
     )
 
 

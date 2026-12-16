@@ -1,6 +1,10 @@
 # Unreleased
 
 - Add `csdwan repair <version> --lab <name>` to put Manager state back on a lab whose nodes are already there. It does not create or delete nodes. It replays the Manager settings, cluster enrollment, control-component certificates, serial file, basic configuration, controller network settings or templates, Gateway DNS, and edge bootstraps that a wipe drops. No Cluster switch skips cluster enrollment. Each extra Manager is enrolled at `172.16.254.N` when that address is not already Ready. Document the command in the README
+- Wipe each SD-WAN and SD-Routing edge before writing its bootstrap. CML rejects a configuration change while the node is stopped, and a stopped disk would keep the old token
+- Add `csdwan repair-edges <version> --lab <name>` to rebuild only the SD-WAN edges. It checks that the Validator and Controller are booted and certified and that the edge config groups exist before it touches any edge
+- Repair an edge that was wiped after it onboarded. When the chassis still has a certificate installed, `repair` and `repair-edges` decommission it so the Manager issues a new bootstrap token. The UUID stays the same. `--rebootstrap` forces that for every edge
+- One failed edge no longer stops `repair` from rebuilding the others. Failed edges are listed at the end and the command exits 1
 
 # Catalyst SD-WAN Lab 3.3.0 [Dec 8, 2026]
 

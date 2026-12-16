@@ -211,6 +211,21 @@ class ManagerClient:
             if d.get("vedgeCertificateState") == "tokengenerated" and d.get("serialNumber")
         }
 
+    def find_vedge_certificate(self, uuid: str) -> dict[str, Any] | None:
+        data = self._get("/dataservice/certificate/vedge/list").get("data", [])
+        for device in data:
+            if device.get("uuid") == uuid or device.get("chasisNumber") == uuid:
+                return device
+        return None
+
+    def decommission_vedge(self, uuid: str) -> None:
+        """Decommission a cloud WAN edge.
+
+        The Manager keeps the UUID, drops the certificate serial and the config
+        group association, and issues a new token. Physical edges do not support it.
+        """
+        self._put(f"/dataservice/system/device/decommission/{uuid}", {})
+
     def get_bootstrap_config(self, uuid: str, *, wanif: str | None = None) -> str:
         url = (
             f"/dataservice/system/device/bootstrap/device/{uuid}"
