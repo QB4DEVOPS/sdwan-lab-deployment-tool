@@ -40,12 +40,12 @@ from .utils import (
     console,
     extract_org_name,
     load_certs,
+    manager_connection_lost,
     onboard_control_components,
     parse_version,
     resolve_image,
     sha512_crypt,
     task_progress,
-    manager_connection_lost,
     trigger_rediscovery,
     wait_for_manager,
 )

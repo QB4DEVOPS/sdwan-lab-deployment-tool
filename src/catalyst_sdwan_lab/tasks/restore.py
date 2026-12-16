@@ -438,7 +438,9 @@ def _external_switch_ids(topology: Any) -> set[str]:
     return found
 
 
-def _nodes_on_switches(topology: Any, switch_ids: set[str], node_definition: str) -> list[dict[str, Any]]:
+def _nodes_on_switches(
+    topology: Any, switch_ids: set[str], node_definition: str
+) -> list[dict[str, Any]]:
     nodes = {n["id"]: n for n in topology_nodes(topology)}
     wanted = {n["id"] for n in nodes.values() if n.get("node_definition") == node_definition}
     found: list[dict[str, Any]] = []

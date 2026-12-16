@@ -286,8 +286,8 @@ def deploy(
         typer.Option(
             "--share-nat",
             help=(
-                "Connect Manager, Validator, Controller, and Jump eth0 to NAT through a Mgmt switch "
-                "and publish their ports. Jump eth1 is 172.16.1.250 on INET. "
+                "Connect Manager, Validator, Controller, and Jump eth0 to NAT through a Mgmt "
+                "switch and publish their ports. Jump eth1 is 172.16.1.250 on INET. "
                 "Off unless set. Requires --pat-port"
             ),
         ),
