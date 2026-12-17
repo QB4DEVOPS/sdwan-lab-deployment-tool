@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from unittest.mock import MagicMock, patch
 
 import httpx2
@@ -15,16 +16,23 @@ from catalyst_sdwan_lab.tasks.add import (
     _add_sdwan_node,
     _add_to_manager_retrying,
     _add_wan_edge_node,
+    _added_label,
     _assign_pat,
     _assign_server_ssh_pat,
     _drop_unsupported_variables,
     _next_device_num,
     _next_system_ip_num,
     _render_device_cloud_init,
+    _require_pat_room,
     _wait_for_controllers_ready,
     _wait_for_csrs,
 )
-from catalyst_sdwan_lab.tasks.utils import detect_ip_type, find_lab, wait_for_edges_onboarded
+from catalyst_sdwan_lab.tasks.utils import (
+    detect_ip_type,
+    find_lab,
+    require_edges_onboarded,
+    wait_for_edges_onboarded,
+)
 
 
 def _make_node(label: str, configuration: str = "", node_definition: str = "") -> MagicMock:
@@ -454,6 +462,16 @@ class TestAddToManagerRetrying:
             _add_to_manager_retrying(client, "172.16.0.101", "vsmart", timeout=-1)
 
 
+class TestAddedLabel:
+    def test_one_node_uses_its_label(self) -> None:
+        node = MagicMock()
+        node.label = "Controller02"
+        assert _added_label([node], "controller") == "Controller02"
+
+    def test_several_nodes_use_the_count(self) -> None:
+        assert _added_label([MagicMock(), MagicMock()], "validator") == "2 validators"
+
+
 class TestWaitForEdgesOnboarded:
     def _make_client(self, vedges: list[dict]) -> MagicMock:
         client = MagicMock()
@@ -464,28 +482,109 @@ class TestWaitForEdgesOnboarded:
         client = self._make_client([
             {"uuid": "uuid-1", "certInstallStatus": "Installed", "reachability": "reachable"},
         ])
-        wait_for_edges_onboarded(client, ["uuid-1"], timeout=10)
+        assert wait_for_edges_onboarded(client, ["uuid-1"], timeout=10) == set()
         client.get_vedges.assert_called_once()
 
     def test_requires_both_installed_and_reachable(self) -> None:
         client = self._make_client([
             {"uuid": "uuid-1", "certInstallStatus": "Installed", "reachability": "unreachable"},
         ])
-        with pytest.raises(Exit):
-            wait_for_edges_onboarded(client, ["uuid-1"], timeout=-1)
+        assert wait_for_edges_onboarded(client, ["uuid-1"], timeout=-1) == {"uuid-1"}
 
     def test_ignores_other_uuids(self) -> None:
         client = self._make_client([
             {"uuid": "uuid-1", "certInstallStatus": "Installed", "reachability": "reachable"},
             {"uuid": "uuid-2", "certInstallStatus": None, "reachability": "unreachable"},
         ])
-        wait_for_edges_onboarded(client, ["uuid-1"], timeout=10)
+        assert wait_for_edges_onboarded(client, ["uuid-1"], timeout=10) == set()
         client.get_vedges.assert_called_once()
 
-    def test_exits_on_timeout(self) -> None:
+    def test_returns_pending_uuids_on_timeout(self) -> None:
+        client = self._make_client([])
+        assert wait_for_edges_onboarded(client, ["uuid-1"], timeout=-1) == {"uuid-1"}
+
+    def test_returns_only_the_edges_that_did_not_onboard(self) -> None:
+        client = self._make_client([
+            {"uuid": "uuid-1", "certInstallStatus": "Installed", "reachability": "reachable"},
+            {"uuid": "uuid-2", "certInstallStatus": None, "reachability": "reachable"},
+        ])
+        _, clock, sleep = self._clock()
+        pending = wait_for_edges_onboarded(
+            client, ["uuid-1", "uuid-2"], timeout=15, clock=clock, sleep=sleep,
+        )
+        assert pending == {"uuid-2"}
+
+    def test_require_exits_when_an_edge_did_not_onboard(self) -> None:
         client = self._make_client([])
         with pytest.raises(Exit):
-            wait_for_edges_onboarded(client, ["uuid-1"], timeout=-1)
+            require_edges_onboarded(client, ["uuid-1"], timeout=-1)
+
+    def test_require_returns_when_every_edge_onboarded(self) -> None:
+        client = self._make_client([
+            {"uuid": "uuid-1", "certInstallStatus": "Installed", "reachability": "reachable"},
+        ])
+        require_edges_onboarded(client, ["uuid-1"], timeout=10)
+
+    @staticmethod
+    def _clock() -> tuple[list[float], Callable[[], float], Callable[[float], None]]:
+        now = [0.0]
+
+        def sleep(seconds: float) -> None:
+            now[0] += seconds
+
+        return now, lambda: now[0], sleep
+
+    @staticmethod
+    def _edge(state: str, reachability: str, installed: bool = False) -> list[dict]:
+        return [{
+            "uuid": "uuid-1",
+            "vedgeCertificateState": state,
+            "certInstallStatus": "Installed" if installed else None,
+            "reachability": reachability,
+        }]
+
+    def test_state_changes_extend_the_deadline(self) -> None:
+        stuck = self._edge("bootstrapconfiggenerated", "unreachable")
+        csr = self._edge("csrgenerated", "reachable")
+        done = self._edge("certinstalled", "reachable", installed=True)
+        client = MagicMock()
+        client.get_vedges.side_effect = [stuck] * 3 + [csr] * 3 + [done]
+        now, clock, sleep = self._clock()
+        pending = wait_for_edges_onboarded(
+            client, ["uuid-1"], timeout=35, clock=clock, sleep=sleep,
+        )
+        assert pending == set()
+        assert now[0] == 60
+        assert client.get_vedges.call_count == 7
+
+    def test_gives_up_when_no_edge_changes_state(self) -> None:
+        client = self._make_client(self._edge("csrgenerated", "reachable"))
+        now, clock, sleep = self._clock()
+        pending = wait_for_edges_onboarded(
+            client, ["uuid-1"], timeout=35, clock=clock, sleep=sleep,
+        )
+        assert pending == {"uuid-1"}
+        assert now[0] == 40
+
+    def test_gives_up_at_the_per_edge_limit_even_while_edges_change(self) -> None:
+        up = self._edge("csrgenerated", "reachable")
+        down = self._edge("csrgenerated", "unreachable")
+        client = MagicMock()
+        client.get_vedges.side_effect = [up, down] * 50
+        now, clock, sleep = self._clock()
+        pending = wait_for_edges_onboarded(
+            client, ["uuid-1"], timeout=35, per_edge=40, clock=clock, sleep=sleep,
+        )
+        assert pending == {"uuid-1"}
+        assert now[0] == 80
+
+    def test_timeout_error_names_each_edge_and_its_state(self, caplog) -> None:
+        client = self._make_client(self._edge("csrgenerated", "reachable"))
+        _, clock, sleep = self._clock()
+        with caplog.at_level("ERROR"):
+            wait_for_edges_onboarded(client, ["uuid-1"], timeout=15, clock=clock, sleep=sleep)
+        assert "no edge changed state for 15 s" in caplog.text
+        assert "uuid-1 (csrgenerated, reachable)" in caplog.text
 
 
 class TestWaitForTask:
@@ -594,3 +693,47 @@ class TestAssignServerSshPat:
         assert port == 3909
         node.add_tag.assert_called_once_with("pat:3909:443")
         lab.create_link.assert_not_called()
+
+
+class TestPatRange:
+    def _assign(self, highest: int, internal_port: int = 22) -> tuple[int | None, MagicMock]:
+        lab = MagicMock()
+        node = MagicMock()
+        node.label = "Controller09"
+        eth0 = MagicMock()
+        eth0.connected = True
+        with (
+            patch("catalyst_sdwan_lab.tasks.add._mgmt_switch", return_value=MagicMock()),
+            patch("catalyst_sdwan_lab.tasks.add._used_pat_ports", return_value={highest}),
+            patch("catalyst_sdwan_lab.tasks.add._sync_until_interface", return_value=eth0),
+        ):
+            return _assign_pat(lab, node, internal_port), node
+
+    def test_last_port_in_the_patty_range_is_used(self) -> None:
+        port, node = self._assign(7998)
+        assert port == 7999
+        node.add_tag.assert_called_once_with("pat:7999:22")
+
+    def test_port_past_the_patty_range_is_refused(self) -> None:
+        with pytest.raises(Exit):
+            self._assign(7999)
+
+    def test_room_check_counts_two_ports_per_manager(self) -> None:
+        lab = MagicMock()
+        with (
+            patch("catalyst_sdwan_lab.tasks.add._mgmt_switch", return_value=MagicMock()),
+            patch("catalyst_sdwan_lab.tasks.add._used_pat_ports", return_value={7995}),
+        ):
+            _require_pat_room(lab, 2 * 2)
+            with pytest.raises(Exit):
+                _require_pat_room(lab, 2 * 3)
+
+    def test_room_check_ignores_labs_without_patty(self) -> None:
+        lab = MagicMock()
+        with patch("catalyst_sdwan_lab.tasks.add._mgmt_switch", return_value=None):
+            _require_pat_room(lab, 1000)
+        with (
+            patch("catalyst_sdwan_lab.tasks.add._mgmt_switch", return_value=MagicMock()),
+            patch("catalyst_sdwan_lab.tasks.add._used_pat_ports", return_value=set()),
+        ):
+            _require_pat_room(lab, 1000)

@@ -27,6 +27,7 @@ from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn
 from virl2_client import ClientLibrary
 from virl2_client.exceptions import APIError
 from virl2_client.models.lab import Lab
+from virl2_client.virl2_client import DiagnosticsCategory
 
 from catalyst_sdwan_lab.manager_client import ManagerAPIError, ManagerClient
 
@@ -57,6 +58,59 @@ SDWAN_ALL_NODE_DEFS: tuple[str, ...] = (
 
 
 MIN_CML_VERSION = (2, 9)
+
+
+# CML does not charge a node license for these. The licensing diagnostics call
+# them exempt: external connector and unmanaged switch.
+_EXEMPT_NODE_DEFINITIONS = frozenset({"external_connector", "unmanaged_switch"})
+
+
+def licensed_nodes_in_topology(topology: str) -> int:
+    """Count nodes in a CML topology that consume a node license."""
+    loaded = yaml.safe_load(topology) or {}
+    nodes = loaded.get("nodes") or []
+    return sum(
+        1
+        for node in nodes
+        if isinstance(node, dict)
+        and node.get("node_definition") not in _EXEMPT_NODE_DEFINITIONS
+    )
+
+
+def require_node_licenses(cml: ClientLibrary, needed: int) -> None:
+    """Stop before starting nodes the CML license cannot hold.
+
+    ``needed`` is the number of licensed nodes this action will start.
+    A missing quota is left alone so an older controller that does not
+    report one still proceeds.
+    """
+    if needed <= 0:
+        return
+    payload = cml.get_diagnostics(DiagnosticsCategory.LICENSING)
+    licensing = payload.get("licensing") or {}
+    quota = licensing.get("quota")
+    if licensing.get("error") or not isinstance(quota, int):
+        log.warning("CML did not report a node license quota. Continuing.")
+        return
+    started = int(licensing.get("started") or 0)
+    free = quota - started
+    if needed > free:
+        log.error(
+            "Need %d licensed nodes and CML has %d free (%d started of %d). "
+            "External connectors and unmanaged switches do not use a node license.",
+            needed,
+            max(free, 0),
+            started,
+            quota,
+        )
+        raise typer.Exit(1)
+    log.info(
+        "Node licenses: need %d, %d free (%d started of %d).",
+        needed,
+        free,
+        started,
+        quota,
+    )
 
 
 def connect_cml(cml_host: str, cml_user: str, cml_password: str) -> ClientLibrary:
@@ -108,7 +162,14 @@ JUMP_VNC_OFFSET = 4
 MANAGER_SSH_OFFSET = 5
 JUMP_SSH_PORT = PAT_SSH_PORT
 JUMP_VNC_PORT = 5900
-MAX_PAT_START = 65535 - MANAGER_SSH_OFFSET
+# CML's PATty service only allows external ports 2000-7999.
+# https://developer.cisco.com/docs/modeling-labs/patty-tool-overview/
+PAT_PORT_MIN = 2000
+PAT_PORT_MAX = 7999
+# A full cluster (3 Managers, 2 Controllers, 2 Validators and Jump) publishes 12
+# ports, so the highest start leaves room for all of them.
+PAT_CLUSTER_PORTS = 12
+MAX_PAT_START = PAT_PORT_MAX - (PAT_CLUSTER_PORTS - 1)
 
 
 class PatPortError(ValueError):
@@ -129,12 +190,12 @@ def resolve_pat_port(pat_port: int | None, manager_port: int | None) -> int | No
             "starting PAT port. Use one, or pass the same value."
         )
     port = pat_port if pat_port is not None else manager_port
-    if port is not None and not 1 <= port <= MAX_PAT_START:
+    if port is not None and not PAT_PORT_MIN <= port <= MAX_PAT_START:
         raise PatPortError(
-            "Starting PAT port must be from 1 to "
-            f"{MAX_PAT_START} so Manager HTTPS, Validator SSH, Controller SSH, Jump SSH, "
-            "Jump VNC, and Manager SSH each get a port. "
-            f"Got {port}."
+            f"Starting PAT port must be from {PAT_PORT_MIN} to {MAX_PAT_START}. "
+            f"CML's PATty service allows ports {PAT_PORT_MIN}-{PAT_PORT_MAX}, and "
+            f"A full cluster publishes {PAT_CLUSTER_PORTS} ports (3 Managers, 2 Controllers, "
+            f"2 Validators and Jump), so the start must leave room for all of them. Got {port}."
         )
     return port
 
@@ -402,27 +463,64 @@ def wait_for_edges_onboarded(
     uuids: list[str],
     *,
     timeout: int = 600,
+    per_edge: int = 120,
     on_progress: Callable[[int, int], None] | None = None,
-) -> None:
+    clock: Callable[[], float] = time.time,
+    sleep: Callable[[float], None] = time.sleep,
+) -> set[str]:
+    """Wait until every edge has its certificate installed and is reachable.
+
+    The Manager signs edge certificates one at a time, so a large batch can take
+    longer than ``timeout``. Any edge changing state pushes the deadline out by
+    ``timeout``; the wait gives up only after ``timeout`` seconds without a change,
+    or after ``timeout`` plus ``per_edge`` seconds for each edge in total. Returns
+    the UUIDs that had not onboarded by then.
+    """
     pending = set(uuids)
     total = len(uuids)
-    deadline = time.time() + timeout
-    while pending and time.time() < deadline:
+    start = clock()
+    cap = start + timeout + per_edge * total
+    deadline = start + timeout
+    stages: dict[str, tuple[Any, ...]] = {}
+    first_poll = True
+    while pending and clock() < min(deadline, cap):
         for v in client.get_vedges():
             uuid = v.get("uuid", "")
-            if (
-                uuid in pending
-                and v.get("certInstallStatus") == "Installed"
-                and v.get("reachability") == "reachable"
-            ):
+            if uuid not in pending:
+                continue
+            stage = (v.get("vedgeCertificateState"), v.get("reachability"))
+            if not first_poll and stages.get(uuid) != stage:
+                deadline = clock() + timeout
+                log.info("Edge %s is now %s, %s", uuid, stage[0], stage[1])
+            stages[uuid] = stage
+            if v.get("certInstallStatus") == "Installed" and v.get("reachability") == "reachable":
                 pending.discard(uuid)
                 log.info("Edge %s onboarded", uuid)
                 if on_progress:
                     on_progress(total - len(pending), total)
+        first_poll = False
         if pending:
-            time.sleep(10)
+            sleep(10)
     if pending:
-        log.error("Timed out waiting for edges to onboard: %s", ", ".join(sorted(pending)))
+        reason = (
+            f"no edge changed state for {timeout} s"
+            if clock() >= deadline
+            else f"the {timeout + per_edge * total} s limit for {total} edges was reached"
+        )
+        log.error(
+            "Timed out waiting for edges to onboard (%s): %s",
+            reason,
+            ", ".join(
+                f"{uuid} ({', '.join(str(s) for s in stages.get(uuid, ('not listed',)))})"
+                for uuid in sorted(pending)
+            ),
+        )
+    return pending
+
+
+def require_edges_onboarded(client: ManagerClient, uuids: list[str], **kwargs: Any) -> None:
+    """Like wait_for_edges_onboarded, but exit 1 when any edge did not onboard."""
+    if wait_for_edges_onboarded(client, uuids, **kwargs):
         raise typer.Exit(1)
 
 VALIDATOR_FQDN = "validator.sdwan.local"
@@ -619,16 +717,29 @@ def _complete_initial_setup_workflow(client: ManagerClient) -> None:
     log.info("Initial setup workflow marked complete")
 
 
+# The interface address carries a prefix length. The VPN0 gateway next-hop is
+# 172.16.0.254 (and fc00:172:16::254) and has no prefix length. A search for
+# 172.16.0.2 plus more digits matches that gateway before 172.16.0.201.
+_INTERFACE_ADDRESS_RE = {
+    "vsmart": re.compile(
+        r"<address>((?:172\.16\.0\.1\d+)|(?:fc00:172:16::1\d+))/\d+"
+    ),
+    "vbond": re.compile(
+        r"<address>((?:172\.16\.0\.2\d+)|(?:fc00:172:16::2\d+))/\d+"
+    ),
+}
+
+
 def collect_control_components(lab: Any) -> list[tuple[str, str]]:
     components: list[tuple[str, str]] = []
     for node in lab.nodes():
         cfg = node.configuration or ""
         if node.node_definition == "cat-sdwan-controller":
-            m = re.search(r"<address>((?:172\.16\.0\.1\d+)|(?:fc00:172:16::1\d+))", cfg)
+            m = _INTERFACE_ADDRESS_RE["vsmart"].search(cfg)
             if m:
                 components.append((m.group(1), "vsmart"))
         elif node.node_definition == "cat-sdwan-validator":
-            m = re.search(r"<address>((?:172\.16\.0\.2\d+)|(?:fc00:172:16::2\d+))", cfg)
+            m = _INTERFACE_ADDRESS_RE["vbond"].search(cfg)
             if m:
                 components.append((m.group(1), "vbond"))
     return components

@@ -1,3 +1,22 @@
+# Unreleased
+
+- Add `csdwan repair <version> --lab <name>` to put Manager state back on a lab whose nodes are already there. It does not create or delete nodes. It replays the Manager settings, cluster enrollment, control-component certificates, serial file, basic configuration, controller network settings or templates, Gateway DNS, and edge bootstraps that a wipe drops. No Cluster switch skips cluster enrollment. Each extra Manager is enrolled at `172.16.254.N` when that address is not already Ready. Document the command in the README
+- Wipe each SD-WAN and SD-Routing edge before writing its bootstrap. CML rejects a configuration change while the node is stopped, and a stopped disk would keep the old token
+- Add `csdwan repair-edges <version> --lab <name>` to rebuild only the SD-WAN edges. It checks that the Validator and Controller are booted and certified and that the edge config groups exist before it touches any edge
+- Repair an edge that was wiped after it onboarded. When the chassis still has a certificate installed, `repair` and `repair-edges` decommission it so the Manager issues a new bootstrap token. The UUID stays the same. `--rebootstrap` forces that for every edge
+- One failed edge no longer stops `repair` from rebuilding the others. Failed edges are listed at the end and the command exits 1
+- After the edges onboard, `repair` and `repair-edges` run `clear sdwan omp all` on every rebuilt SD-WAN edge through the CML console server, then wait for BFD. An edge rebuilt while its peer was down kept the peer's old IPsec key and its tunnels never came up. An edge whose BFD stays down is listed as failed
+- `repair` and `repair-edges` run the Manager steps for every edge first, then wipe and start all the edges without waiting for each one to boot. The edges boot together instead of about four minutes apart
+- The edge onboard wait in `add`, `repair`, `repair-edges`, and `restore` no longer fails after a fixed 10 minutes. The Manager signs edge certificates one at a time, so 10 edges booting together took about 19 minutes. Each edge state change now restarts the 10-minute timer, with a limit of 10 minutes plus 2 minutes per edge. The timeout error lists each pending edge with its certificate state and reachability
+- An edge that never onboards no longer stops `repair` and `repair-edges`. It is listed as failed, the edges that did onboard still get the OMP clear and BFD wait, rediscovery still runs, and the command exits 1 after printing every failed edge. `add` and `restore` still exit when an edge does not onboard
+- `add 1 controller` and `add 1 validator` name the new node in the result (`Controller02 added`) instead of a label built from its address (`Controller102 added`)
+
+# Catalyst SD-WAN Lab 3.3.0 [Dec 8, 2026]
+
+- Add `--staging` to `deploy` (and a `staging` option on the MCP `deploy` tool) to start the lab with CML node staging, which needs CML 2.10 or later: one lab start boots the underlay and Gateway first, then Manager, Validator and Controller by priority, and a node that fails to boot aborts the start; it is not repeated with `--retry`
+- Reject a starting PAT port outside CML's PATty range (2000-7999, so at most 7988 to leave room for the 12 ports of a full cluster: 3 Managers, 2 Controllers, 2 Validators and Jump) in `deploy` and `restore`, in the CLI and the MCP tools, instead of failing later in CML
+- Stop `add` and `restore` assigning PAT ports past the end of CML's PATty range (7999) instead of 65535; `add` checks before creating nodes, counting two ports per Manager, and `restore` now fails with an error instead of silently leaving extra Managers unpublished
+
 # Catalyst SD-WAN Lab 3.2.2 [Dec 3, 2026]
 
 - Update to `virl2-client` 2.11, which moved from `httpx` to `httpx2`; an unreachable CML is reported as `Cannot reach CML` again instead of a raw traceback

@@ -23,6 +23,7 @@ from .utils import (
     JUMP_VNC_PORT,
     MANAGER_SSH_OFFSET,
     PAT_HTTPS_PORT,
+    PAT_PORT_MAX,
     PAT_SSH_PORT,
     SDWAN_CTRL_NODE_DEFS,
     VALIDATOR_PAT_OFFSET,
@@ -37,16 +38,18 @@ from .utils import (
     enroll_cluster_manager,
     ensure_cluster_ip_configured,
     extract_org_name,
+    licensed_nodes_in_topology,
     load_certs,
     onboard_control_components,
     parse_version,
+    require_edges_onboarded,
+    require_node_licenses,
     resolve_image,
     run_sastre_task,
     sha512_crypt,
     task_progress,
     topology_nodes,
     trigger_rediscovery,
-    wait_for_edges_onboarded,
     wait_for_manager,
 )
 
@@ -135,6 +138,7 @@ def run(
                     control_version, edge_version, cml,
                 )
                 topology_yaml = dump_topology(topology)
+                require_node_licenses(cml, licensed_nodes_in_topology(topology_yaml))
                 update("Importing lab into CML...")
                 lab = cml.import_lab(topology_yaml)
 
@@ -220,7 +224,7 @@ def run(
                 if edge_uuids:
                     total_edges = len(edge_uuids)
                     update(f"Waiting for edges to onboard... (0/{total_edges})")
-                    wait_for_edges_onboarded(
+                    require_edges_onboarded(
                         client,
                         edge_uuids,
                         on_progress=lambda done, total: update(
@@ -437,7 +441,9 @@ def _external_switch_ids(topology: Any) -> set[str]:
     return found
 
 
-def _nodes_on_switches(topology: Any, switch_ids: set[str], node_definition: str) -> list[dict[str, Any]]:
+def _nodes_on_switches(
+    topology: Any, switch_ids: set[str], node_definition: str
+) -> list[dict[str, Any]]:
     nodes = {n["id"]: n for n in topology_nodes(topology)}
     wanted = {n["id"] for n in nodes.values() if n.get("node_definition") == node_definition}
     found: list[dict[str, Any]] = []
@@ -498,8 +504,13 @@ def _apply_control_plane_pat(topology: Any, start: int, primary_manager_id: str 
     ]
     for node in extras:
         port = (max(used) + 1) if used else start
-        if port > 65535:
-            break
+        if port > PAT_PORT_MAX:
+            log.error(
+                "No PAT port left for %s. CML's PATty range ends at %s.",
+                node.get("label") or node.get("id"),
+                PAT_PORT_MAX,
+            )
+            raise typer.Exit(1)
         _set_https_pat_tag(node, port)
         used.add(port)
 

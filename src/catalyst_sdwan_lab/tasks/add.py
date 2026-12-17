@@ -30,6 +30,7 @@ from .deploy import (
 from .utils import (
     CML_DEPLOY_TEMPLATES_DIR,
     PAT_HTTPS_PORT,
+    PAT_PORT_MAX,
     PAT_SSH_PORT,
     SDWAN_CTRL_NODE_DEFS,
     VALIDATOR_FQDN,
@@ -43,12 +44,13 @@ from .utils import (
     find_lab,
     load_certs,
     parse_version,
+    require_edges_onboarded,
+    require_node_licenses,
     resolve_image,
     sha512_crypt,
     sign_device_cert,
     task_progress,
     trigger_rediscovery,
-    wait_for_edges_onboarded,
     wait_for_manager,
 )
 
@@ -95,6 +97,7 @@ def run_control_component(
 
     with task_progress(console) as update:
         cml = connect_cml(cml_host, cml_user, cml_password)
+        require_node_licenses(cml, count)
         update("Checking lab and images...")
         lab, manager_ip, manager_port = find_lab(cml, lab_name)
         ip_type = detect_ip_type(lab)
@@ -120,6 +123,7 @@ def run_control_component(
             device_ips: list[str] = []
             ssh_ports: list[tuple[str, int]] = []
             patty = _mgmt_switch(lab) is not None
+            _require_pat_room(lab, count)
             for i in range(count):
                 num = _next_device_num(lab, num_re)
                 update(f"Adding {label_prefix}{num} to CML ({i + 1}/{count})...")
@@ -196,11 +200,7 @@ def run_control_component(
         finally:
             client.logout()
 
-    label = (
-        f"{label_prefix}{device_ips[0].split('.')[-1]}"
-        if count == 1
-        else f"{count} {device_type}s"
-    )
+    label = _added_label(nodes, device_type)
     pat_note = ""
     if ssh_ports:
         pat_note = " SSH " + ", ".join(f"{name} port {port}" for name, port in ssh_ports)
@@ -223,6 +223,7 @@ def run_edge(
 ) -> None:
     with task_progress(console) as update:
         cml = connect_cml(cml_host, cml_user, cml_password)
+        require_node_licenses(cml, count)
         update("Checking lab and images...")
         lab, manager_ip, manager_port = find_lab(cml, lab_name)
         ip_type = detect_ip_type(lab)
@@ -309,7 +310,7 @@ def run_edge(
                 node.wait_until_converged()
 
             update(f"Waiting for edges to onboard (0/{count})...")
-            wait_for_edges_onboarded(
+            require_edges_onboarded(
                 client,
                 uuids,
                 timeout=_BOOT_TIMEOUT,
@@ -342,6 +343,7 @@ def run_sdrouting(
 ) -> None:
     with task_progress(console) as update:
         cml = connect_cml(cml_host, cml_user, cml_password)
+        require_node_licenses(cml, count)
         update("Checking lab and images...")
         lab, manager_ip, manager_port = find_lab(cml, lab_name)
         ip_type = detect_ip_type(lab)
@@ -436,7 +438,7 @@ def run_sdrouting(
                     node.wait_until_converged()
 
             update(f"Waiting for SD-Routing edges to onboard (0/{count})...")
-            wait_for_edges_onboarded(
+            require_edges_onboarded(
                 client,
                 uuids,
                 timeout=_BOOT_TIMEOUT,
@@ -468,6 +470,7 @@ def run_edge_manual(
 ) -> None:
     with task_progress(console) as update:
         cml = connect_cml(cml_host, cml_user, cml_password)
+        require_node_licenses(cml, count)
         update("Checking lab and images...")
         lab, _, _ = find_lab(cml, lab_name)
         ip_type = detect_ip_type(lab)
@@ -774,6 +777,7 @@ def run_managers(
     ram: int | None = None,
 ) -> None:
     cml = connect_cml(cml_host, cml_user, cml_password)
+    require_node_licenses(cml, count)
     lab, manager_host, manager_port = find_lab(cml, lab_name)
 
     with task_progress(console, initial="Setting up Cluster switch...") as update:
@@ -853,6 +857,10 @@ def _mgmt_switch(lab: Lab) -> Node | None:
     )
 
 
+def _added_label(nodes: list[Node], device_type: str) -> str:
+    return nodes[0].label if len(nodes) == 1 else f"{len(nodes)} {device_type}s"
+
+
 def _used_pat_ports(lab: Lab) -> set[int]:
     ports: set[int] = set()
     for node in lab.nodes():
@@ -861,6 +869,24 @@ def _used_pat_ports(lab: Lab) -> set[int]:
             if match:
                 ports.add(int(match.group(1)))
     return ports
+
+
+def _require_pat_room(lab: Lab, needed: int) -> None:
+    """Fail before creating nodes when CML's PATty range cannot fit their ports."""
+    if _mgmt_switch(lab) is None:
+        return
+    used = _used_pat_ports(lab)
+    if not used:
+        return
+    if max(used) + needed > PAT_PORT_MAX:
+        log.error(
+            "Not enough PAT ports left. Adding these nodes needs %s more, the highest "
+            "port in use is %s, and CML's PATty range ends at %s.",
+            needed,
+            max(used),
+            PAT_PORT_MAX,
+        )
+        raise typer.Exit(1)
 
 
 def _assign_pat(lab: Lab, node: Node, internal_port: int) -> int | None:
@@ -875,8 +901,10 @@ def _assign_pat(lab: Lab, node: Node, internal_port: int) -> int | None:
     if not used:
         return None
     port = max(used) + 1
-    if port > 65535:
-        log.error("No PAT port left for %s.", node.label)
+    if port > PAT_PORT_MAX:
+        log.error(
+            "No PAT port left for %s. CML's PATty range ends at %s.", node.label, PAT_PORT_MAX
+        )
         raise typer.Exit(1)
     mgmt = _mgmt_switch(lab)
     assert mgmt is not None
@@ -930,6 +958,7 @@ def _create_manager_nodes(
         log.error("VPN0 switch not found in lab.")
         raise typer.Exit(1)
 
+    _require_pat_room(lab, 2 * count)
     template = _CLOUD_INIT_ENV.get_template("manager-cloud-init.j2")
     existing_managers = [n for n in lab.nodes() if n.node_definition == "cat-sdwan-manager"]
     base_num = len(existing_managers)

@@ -203,7 +203,7 @@ csdwan deploy [OPTIONS] <version>
 | `--manager-ip` | `MANAGER_IP` | Manager IP address (direct mode) |
 | `--manager-mask` | `MANAGER_MASK` | Subnet mask, e.g. `/24` (direct mode) |
 | `--manager-gateway` | `MANAGER_GATEWAY` | Default gateway (direct mode) |
-| `--pat-port` | `PAT_PORT` | Starting PATty port. Publishes Manager HTTPS on this port. External connects directly to the Manager. Pass it on each command. Two deploys on one CML host need different ports |
+| `--pat-port` | `PAT_PORT` | Starting PATty port, 2000-7988. Publishes Manager HTTPS on this port. External connects directly to the Manager. Pass it on each command. Two deploys on one CML host need different ports |
 | `--share-nat` | | Requires `--pat-port`. Connects Manager, Validator, Controller, and Jump eth0 to NAT through a Mgmt switch and publishes their ports. Jump eth1 is 172.16.1.250 on INET. Off unless set |
 | `--manager-port` | `MANAGER_PORT` | Same starting port as `--pat-port` |
 | `--manager-user` | `MANAGER_USER` | Manager username (default: `admin`) |
@@ -215,7 +215,7 @@ csdwan deploy [OPTIONS] <version>
 | `--retry` | | Resume Manager onboarding without recreating the lab |
 | `--print-lab-url` | | Print the CML lab page when the lab is created and again when deploy finishes. Off unless this flag is set |
 | `--open-lab` | | Open the CML lab page when the lab is created, and open the Manager website when Manager login succeeds. Both URLs are printed. Off unless this flag is set |
-| `--staging` | | Start the lab with CML node staging. Requires CML 2.10 or later. One start command starts every server. Higher priority boots first. Off unless set |
+| `--staging` | | Start the lab with CML node staging. Requires CML 2.10 or later. One start command starts every server. Higher priority boots first: underlay and Gateway 400, Manager01 300, extra Managers 250, Validator 200, Controller 100, edges 50. A node that fails to boot aborts the start. Not repeated with `--retry`. Off unless set |
 | `--serial-file` | | Custom `.viptela` serial file |
 | `--pki` | | Certificate signing mode: `enterprise` (default) or `cisco` (requires 20.18.2+) |
 | `--proxy-ip` | `PROXY_IP` | HTTP proxy hostname or IP for Manager's outbound connections |
@@ -262,6 +262,15 @@ csdwan deploy 20.15.1 --pat-port 2930 --lab my-lab --share-nat
 ```
 
 Jump has two cables. `eth0` is on the Mgmt switch. `eth1` is `172.16.1.250` on the INET switch.
+
+**PATty port range:**
+
+CML's PATty service only allows external ports 2000-7999 ([PATty tool overview](https://developer.cisco.com/docs/modeling-labs/patty-tool-overview/)). The tool applies that range to every PAT port it assigns:
+
+- `--pat-port` (and `--manager-port`) must be from 2000 to 7988, for `deploy` and `restore`, in the CLI and the MCP tools. The ceiling leaves room for a full cluster of 12 ports at the top of the range: 3 Managers (HTTPS and SSH each), 2 Controllers, 2 Validators, and Jump (SSH and VNC). A start of 7988 uses 7988-7999. A plain 6-port `--share-nat` deploy needs only 6 ports, but it is held to the same limit.
+- `add` and `restore` give each later Manager, Validator, or Controller the next free port above the highest `pat:` tag. A port past 7999 is refused. `add` checks before it creates any nodes, and counts two ports for each Manager and one for each Validator or Controller. Edges and SD-Routing nodes do not use a PAT.
+- The range comes from the Cisco documentation and is built into the tool. A CML host configured with a different range is not detected.
+- Two deploys on one CML host need non-overlapping ports. Check the `pat:<external>:<internal>` tags on the nodes in CML to see which ports are taken.
 
 **Lab page:**
 
@@ -464,7 +473,7 @@ csdwan restore [OPTIONS] <backup>
 |---|---|---|
 | `--lab` | `LAB_NAME` | CML lab name. Pass it on each command. Leave `LAB_NAME` out of a shared env file so two deploys can use different names |
 | `--manager-ip` | `MANAGER_IP` | Manager IP address (direct mode) |
-| `--pat-port` | `PAT_PORT` | Starting PATty port. Manager HTTPS uses this port. If the backup already has the shared NAT switch, Validator SSH is +1, Controller SSH +2, Jump SSH +3, Jump VNC +4, and Manager SSH +5. Each extra Manager on that switch gets the next free HTTPS port. Pass it on each command. Two deploys on one CML host need different ports |
+| `--pat-port` | `PAT_PORT` | Starting PATty port, 2000-7988. Manager HTTPS uses this port. If the backup already has the shared NAT switch, Validator SSH is +1, Controller SSH +2, Jump SSH +3, Jump VNC +4, and Manager SSH +5. Each extra Manager on that switch gets the next free HTTPS port. Pass it on each command. Two deploys on one CML host need different ports |
 | `--manager-port` | `MANAGER_PORT` | Same starting port as `--pat-port` |
 | `--manager-mask` | `MANAGER_MASK` | Manager subnet mask (direct mode) |
 | `--manager-gateway` | `MANAGER_GATEWAY` | Manager default gateway (direct mode) |
@@ -490,11 +499,114 @@ csdwan restore /backups/my-lab --manager-ip 10.0.0.10 --manager-mask /24 --manag
 
 ---
 
+### `repair`
+
+Puts Manager state back on a lab whose nodes are already there. A wipe, or a later import of the same topology, brings the nodes, cables, addresses, and day-0 config back and drops the Manager disk. Repair replays what that drop removes. It does not create or delete nodes.
+
+The lab has to already exist, and its notes have to carry the Manager address this tool wrote at deploy time. The Manager has to be up. The default Manager password `admin` is refused.
+
+Repair does this, in order:
+
+1. Waits for Manager and restores its settings: organization, certificate, PKI mode, and proxy.
+2. Repairs the cluster when the lab has a Cluster switch and a Manager other than Manager01. Manager01 gets its cluster address back. Each other Manager is enrolled at `172.16.254.N` unless that address is already Ready. No Cluster switch skips this step. A Cluster switch with only Manager01 skips it too.
+3. Signs the Validator and Controller certificates.
+4. Uploads the serial file.
+5. Imports the basic configuration. On Manager 20.18 or later it applies controller network settings. On older versions it imports the controller templates and attaches them.
+6. Restores the Validator addresses on the Gateway DNS.
+7. Rebuilds each SD-WAN and SD-Routing edge. This is the same step as [`repair-edges`](#repair-edges). Manual C8000v routers are left as they are.
+8. Triggers network rediscovery.
+
+```
+csdwan repair [OPTIONS] <version>
+```
+
+**Positional arguments:**
+
+| Argument | Description |
+|---|---|
+| `version` | SD-WAN Manager version, for example `20.18.2.1` |
+
+**Options:**
+
+| Option | Env var | Description |
+|---|---|---|
+| `--lab` | `LAB_NAME` | CML lab name. Pass it on each command. Leave `LAB_NAME` out of a shared env file so two deploys can use different names |
+| `--manager-user` | `MANAGER_USER` | Manager username (default: `admin`) |
+| `--manager-pass` | `MANAGER_PASSWORD` | Manager password |
+| `--serial-file` | | Custom `.viptela` serial file. The organization name is read from this file |
+| `--pki` | | Certificate signing mode: `enterprise` (default) or `cisco` (requires 20.18.2+) |
+| `--proxy-ip` | `PROXY_IP` | HTTP proxy hostname or IP for Manager's outbound connections |
+| `--proxy-port` | `PROXY_PORT` | HTTP proxy port (default: `80`) |
+| `--no-proxy` | `NO_PROXY` | Additional no-proxy entries; RFC1918 ranges are always excluded |
+| `--rebootstrap` | | Decommission every SD-WAN edge chassis for a new bootstrap token, even one the Manager already shows as ready. Without it, only a chassis that still has a certificate installed is decommissioned |
+
+**Example:**
+
+```sh
+csdwan repair 20.18.2.1 --lab sdwan-20edge --pki enterprise
+```
+
+---
+
+### `repair-edges`
+
+Rebuilds only the SD-WAN and SD-Routing edges. Use it when the control plane is fine and one or more edges were wiped in CML. It does not create or delete nodes. Manual C8000v routers are left as they are.
+
+Before it touches any edge, it checks the control plane and exits if any check fails:
+
+- Every Validator and Controller node is `BOOTED` in CML.
+- The Manager lists a Validator and a Controller with a certificate installed.
+- The config group each edge uses exists: `edge_basic`, or `sdrouting_basic` for an `SD-Edge`.
+
+It does steps 1 to 4 for every edge on the Manager first, then step 5 for every edge, so the edges boot together instead of one after another:
+
+1. Reads the chassis UUID from the bootstrap stored on the CML node. A wipe keeps that file.
+2. Reads the chassis certificate state on the Manager. The Manager issues a bootstrap only while the chassis is Token Generated or Bootstrap Config Generated. An edge wiped after it onboarded is still Certificate Installed, and the token in its stored file is spent. That chassis is decommissioned (**Decommission WAN Edge**). The Manager keeps the UUID, drops the old certificate, and issues a new token.
+3. Associates the config group, sets the edge's variables, and deploys the group. Decommissioning clears that association.
+4. Fetches the new bootstrap. The `uuid`, `org`, and `vbond` stay the same. The `otp` is new.
+5. Stops the edge if it is running, wipes it, writes the bootstrap, and starts it without waiting for it to boot. CML accepts that write only while the node is wiped.
+
+One failed edge does not stop the others. When every edge has been started, the command waits once for all the repaired ones to onboard: certificate installed and reachable on the Manager. The Manager signs edge certificates one at a time, so a large batch takes longer than a small one. Any edge changing state (reachable, CSR generated, certificate installed) restarts a 10-minute timer. The wait gives up only after 10 minutes with no change, or after 10 minutes plus 2 minutes per edge in total, and the error lists each pending edge with its state. An edge still pending then counts as failed, and the command carries on with the edges that onboarded. Ten edges booting together on `sdwan-2edge` took about 19 minutes to onboard. The edges onboard in the order they finish booting, not the order they were started.
+
+When two or more SD-WAN edges were rebuilt, it then runs `clear sdwan omp all` on each of them through the CML console server, logging in with the edge `admin` account that the config group sets. The Controller keeps a wiped edge's old TLOCs. An edge rebuilt while its peer is down learns the peer's old IPsec key and keeps sending with it after the peer comes back with a new one, so BFD never comes up. On the receiving edge this shows as `%IPSEC-3-HMAC_ERROR`, and a capture shows ICMP port unreachable replies to UDP 12346 while the receiver is still booting. A fresh OMP session makes each edge build its tunnels from the current TLOCs.
+
+The clear runs on every rebuilt edge. The command does not look for HMAC errors or stale keys first. It waits until every edge has onboarded, so the Controller has each edge's new TLOC, and until the edges have a control connection to the Controller. It then waits 30 seconds and clears OMP on each edge, about 8 seconds per edge. Next it waits up to 5 minutes for every BFD session on those edges to come up. It clears OMP once more on an edge that is still down, and counts that edge as failed if BFD stays down. On `sdwan-2edge` all 10 edges had 18 of 18 BFD sessions up within a minute of the last clear.
+
+To watch a rebuild, start a CML packet capture on the edge links once they come up. A wipe stops the links and ends any capture on them. The IOL switches send DTP inside ISL frames, so `not stp` alone still captures DTP every 30 seconds. This capture filter drops STP and every frame sent to a Cisco multicast address (DTP, CDP, VTP, PVST+, ISL):
+
+```
+not stp and not (ether[0:4] & 0xffffff00 = 0x01000c00)
+```
+
+Last, it triggers rediscovery, lists any edge that failed, and exits 1 if one did.
+
+This is for a virtual edge whose chassis is still on the WAN Edge list. A replaced (RMA) router is a new chassis and is not handled here.
+
+```
+csdwan repair-edges [OPTIONS] <version>
+```
+
+| Option | Env var | Description |
+|---|---|---|
+| `--lab` | `LAB_NAME` | CML lab name |
+| `--manager-user` | `MANAGER_USER` | Manager username (default: `admin`) |
+| `--manager-pass` | `MANAGER_PASSWORD` | Manager password |
+| `--rebootstrap` | | Decommission every edge chassis for a new token, even one the Manager already shows as ready |
+
+**Example:**
+
+```sh
+csdwan repair-edges 20.18.2.1 --lab sdwan-2edge
+csdwan repair-edges 20.18.2.1 --lab sdwan-2edge --rebootstrap
+```
+
+---
+
 ### Cisco PKI
 
 By default, control-plane certificates are signed by the included Enterprise CA. Cisco PKI uses Cisco's cloud signing infrastructure instead and requires Manager 20.18.2 or later.
 
-To use Cisco PKI, pass `--pki cisco` to `deploy` or `restore`. If Manager needs a proxy to reach Cisco's cloud, also pass `--proxy-ip`.
+To use Cisco PKI, pass `--pki cisco` to `deploy`, `restore`, or `repair`. If Manager needs a proxy to reach Cisco's cloud, also pass `--proxy-ip`.
 
 **Authentication flow:**
 
@@ -644,7 +756,9 @@ Per CML lab:
 - 20 SD-WAN Edges
 - 10 SD-Routing Edges
 
-The full topology requires at least 9 nodes and is not supported on CML Free.
+The full topology requires at least 9 nodes and is not supported on CML Free. Before `deploy`, `add`, or `restore` starts nodes, the tool checks CML's node license and stops if those nodes do not fit.
+
+PATty only publishes ports 2000-7999, and each Manager uses two of them. The per-lab maximums above need more ports than the 12 that the 7988 `--pat-port` ceiling reserves. `add` refuses a node whose port would pass 7999, so choose a lower start port if you plan to grow the lab toward those maximums.
 
 ## Offline Installation
 

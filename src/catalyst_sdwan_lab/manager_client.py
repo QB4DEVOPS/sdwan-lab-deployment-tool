@@ -211,6 +211,21 @@ class ManagerClient:
             if d.get("vedgeCertificateState") == "tokengenerated" and d.get("serialNumber")
         }
 
+    def find_vedge_certificate(self, uuid: str) -> dict[str, Any] | None:
+        data = self._get("/dataservice/certificate/vedge/list").get("data", [])
+        for device in data:
+            if device.get("uuid") == uuid or device.get("chasisNumber") == uuid:
+                return device
+        return None
+
+    def decommission_vedge(self, uuid: str) -> None:
+        """Decommission a cloud WAN edge.
+
+        The Manager keeps the UUID, drops the certificate serial and the config
+        group association, and issues a new token. Physical edges do not support it.
+        """
+        self._put(f"/dataservice/system/device/decommission/{uuid}", {})
+
     def get_bootstrap_config(self, uuid: str, *, wanif: str | None = None) -> str:
         url = (
             f"/dataservice/system/device/bootstrap/device/{uuid}"
@@ -291,6 +306,14 @@ class ManagerClient:
 
     def create_network_hierarchy_entry(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._post("/dataservice/v1/network-hierarchy", payload) or {}
+
+    def get_bfd_sessions(self, system_ip: str) -> list[dict[str, Any]]:
+        return self._get(f"/dataservice/device/bfd/sessions?deviceId={system_ip}").get("data", [])
+
+    def get_control_connections(self, system_ip: str) -> list[dict[str, Any]]:
+        return self._get(
+            f"/dataservice/device/control/connections?deviceId={system_ip}"
+        ).get("data", [])
 
     def get_sync_status(self) -> list[dict[str, Any]]:
         return self._get("/dataservice/device/sync_status?groupId=all").get("data", [])

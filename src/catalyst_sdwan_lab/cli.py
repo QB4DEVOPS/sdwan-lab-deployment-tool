@@ -15,6 +15,7 @@ from catalyst_sdwan_lab.tasks import backup as _backup
 from catalyst_sdwan_lab.tasks import delete as _delete
 from catalyst_sdwan_lab.tasks import deploy as _deploy
 from catalyst_sdwan_lab.tasks import images as _images
+from catalyst_sdwan_lab.tasks import repair as _repair
 from catalyst_sdwan_lab.tasks import restore as _restore
 from catalyst_sdwan_lab.tasks import setup as _setup
 from catalyst_sdwan_lab.tasks import sign as _sign
@@ -211,7 +212,7 @@ def deploy(
             "--pat-port",
             envvar="PAT_PORT",
             help=(
-                "Starting PATty port. Manager HTTPS on this port. "
+                "Starting PATty port, 2000-7988. Manager HTTPS on this port. "
                 "With --share-nat: Validator SSH +1, Controller SSH +2, "
                 "Jump SSH +3, Jump VNC +4, Manager SSH +5. "
                 "Pass it on each command. Two deploys on one CML host need different ports"
@@ -285,8 +286,8 @@ def deploy(
         typer.Option(
             "--share-nat",
             help=(
-                "Connect Manager, Validator, Controller, and Jump eth0 to NAT through a Mgmt switch "
-                "and publish their ports. Jump eth1 is 172.16.1.250 on INET. "
+                "Connect Manager, Validator, Controller, and Jump eth0 to NAT through a Mgmt "
+                "switch and publish their ports. Jump eth1 is 172.16.1.250 on INET. "
                 "Off unless set. Requires --pat-port"
             ),
         ),
@@ -298,7 +299,9 @@ def deploy(
             help=(
                 "Start the lab with CML node staging. Requires CML 2.10 or later. "
                 "One start command starts every server. Higher priority boots "
-                "first. Off unless set"
+                "first: underlay and Gateway 400, Manager01 300, Validator 200, "
+                "Controller 100. A node that fails to boot aborts the start. "
+                "Not repeated with --retry. Off unless set"
             ),
         ),
     ] = False,
@@ -756,6 +759,124 @@ def restore(
         proxy_ip=proxy_ip or "",
         proxy_port=proxy_port,
         no_proxy=no_proxy,
+    )
+
+
+_REBOOTSTRAP_HELP = (
+    "Decommission every SD-WAN edge chassis so the Manager issues a new bootstrap "
+    "token, even one it already shows as ready. Without this flag, a chassis that "
+    "still has a certificate installed is decommissioned automatically"
+)
+
+
+@app.command()
+def repair(
+    version: Annotated[str, typer.Argument(help="SD-WAN Manager version (e.g. 20.18.2.1)")],
+    lab_name: Annotated[
+        str, typer.Option(
+            "--lab",
+            envvar="LAB_NAME",
+            help=(
+                "CML lab name. Pass it on each command. Leave LAB_NAME out of a "
+                "shared env file so two deploys can use different names"
+            ),
+        )
+    ] = ...,  # type: ignore[assignment]
+    manager_user: Annotated[
+        str, typer.Option("--manager-user", envvar="MANAGER_USER", help="Manager username",
+                          prompt="Manager username")
+    ] = "admin",
+    manager_pass: Annotated[
+        str,
+        typer.Option(
+            "--manager-pass", envvar="MANAGER_PASSWORD", help="Manager password",
+            hide_input=True, prompt="Manager password"
+        ),
+    ] = ...,  # type: ignore[assignment]
+    serial_file: Annotated[
+        Optional[Path],
+        typer.Option("--serial-file", help="Custom .viptela file (org name extracted for file)"),
+    ] = None,
+    pki: Annotated[
+        str, typer.Option("--pki", help="Certificate signing mode: enterprise or cisco")
+    ] = "enterprise",
+    proxy_ip: Annotated[
+        Optional[str],
+        typer.Option("--proxy-ip", envvar="PROXY_IP", help="HTTP proxy IP or hostname"),
+    ] = None,
+    proxy_port: Annotated[
+        str, typer.Option("--proxy-port", envvar="PROXY_PORT", help="HTTP proxy port")
+    ] = "80",
+    no_proxy: Annotated[
+        str,
+        typer.Option(
+            "--no-proxy", envvar="NO_PROXY",
+            help="Additional no-proxy entries (10.*, 172.*, 192.168.* are always excluded)",
+        ),
+    ] = "",
+    rebootstrap: Annotated[bool, typer.Option("--rebootstrap", help=_REBOOTSTRAP_HELP)] = False,
+) -> None:
+    """Put Manager state back on a lab whose nodes are already there."""
+    if pki not in ("enterprise", "cisco"):
+        log.error("--pki must be 'enterprise' or 'cisco', got: %s", pki)
+        raise typer.Exit(1)
+    cml_host, cml_user, cml_password = _cml_credentials()
+    _repair.run(
+        cml_host=cml_host,
+        cml_user=cml_user,
+        cml_password=cml_password,
+        manager_ip="",
+        manager_port=0,
+        manager_user=manager_user,
+        manager_password=manager_pass,
+        version=version,
+        lab_name=lab_name,
+        serial_file=serial_file or DEFAULT_SERIAL_FILE,
+        pki=pki,  # type: ignore[arg-type]
+        proxy_ip=proxy_ip or "",
+        proxy_port=proxy_port,
+        no_proxy=no_proxy,
+        rebootstrap=rebootstrap,
+    )
+
+
+@app.command(name="repair-edges")
+def repair_edges(
+    version: Annotated[str, typer.Argument(help="SD-WAN Manager version (e.g. 20.18.2.1)")],
+    lab_name: Annotated[
+        str, typer.Option(
+            "--lab",
+            envvar="LAB_NAME",
+            help=(
+                "CML lab name. Pass it on each command. Leave LAB_NAME out of a "
+                "shared env file so two deploys can use different names"
+            ),
+        )
+    ] = ...,  # type: ignore[assignment]
+    manager_user: Annotated[
+        str, typer.Option("--manager-user", envvar="MANAGER_USER", help="Manager username",
+                          prompt="Manager username")
+    ] = "admin",
+    manager_pass: Annotated[
+        str,
+        typer.Option(
+            "--manager-pass", envvar="MANAGER_PASSWORD", help="Manager password",
+            hide_input=True, prompt="Manager password"
+        ),
+    ] = ...,  # type: ignore[assignment]
+    rebootstrap: Annotated[bool, typer.Option("--rebootstrap", help=_REBOOTSTRAP_HELP)] = False,
+) -> None:
+    """Rebuild only the SD-WAN edges. The control plane has to be up already."""
+    cml_host, cml_user, cml_password = _cml_credentials()
+    _repair.run_edges(
+        cml_host=cml_host,
+        cml_user=cml_user,
+        cml_password=cml_password,
+        manager_user=manager_user,
+        manager_password=manager_pass,
+        version=version,
+        lab_name=lab_name,
+        rebootstrap=rebootstrap,
     )
 
 

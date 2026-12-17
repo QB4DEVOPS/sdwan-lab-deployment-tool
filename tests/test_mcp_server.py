@@ -103,6 +103,22 @@ class TestDeployValidation:
             )
         assert "job1" in result
         start.assert_called_once()
+        assert start.call_args.kwargs["staging"] is False
+
+    def test_staging_is_passed_to_deploy(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _creds_env(monkeypatch)
+        with patch.object(mcp_server, "start_job", return_value="job1") as start:
+            _run(
+                mcp_server.deploy(
+                    ctx=None,
+                    version="20.15.1",
+                    manager_password="pw",
+                    lab_name="lab",
+                    manager_port=4443,
+                    staging=True,
+                )
+            )
+        assert start.call_args.kwargs["staging"] is True
 
 
 class TestAddDevicesValidation:
